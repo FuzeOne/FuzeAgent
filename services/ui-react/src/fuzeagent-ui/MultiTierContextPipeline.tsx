@@ -864,8 +864,10 @@ export const MultiTierContextPipeline: React.FC<MultiTierContextPipelineProps> =
             : b
         )
       );
-      // Generate next session turn ID
-      setSessionId(`sess_${Math.random().toString(16).slice(2, 10)}`);
+      // Generate next cryptographically secure session turn ID
+      const randBytes = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(randBytes);
+      setSessionId(`sess_${randBytes[0].toString(16).padStart(8, '0')}`);
     } finally {
       setIsPromoting(false);
     }

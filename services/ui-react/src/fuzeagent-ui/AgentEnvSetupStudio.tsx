@@ -318,8 +318,8 @@ function buildRuntimeManifestYaml(
     lines.push(`      []`);
   } else {
     for (const [k, v] of envEntries) {
-      lines.push(`      - name: "${k}"`);
-      lines.push(`        value: "${v.replace(/"/g, '\\"')}"`);
+      lines.push(`      - name: ${JSON.stringify(k)}`);
+      lines.push(`        value: ${JSON.stringify(v)}`);
     }
   }
 
