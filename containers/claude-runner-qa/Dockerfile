@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM ghcr.io/izzywdev/fuzeagent/claude-runner-base:latest
+FROM ghcr.io/fuzeone/fuzeagent/claude-runner-base:latest
 USER root
 RUN apt-get update && apt-get install -y \
     libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 \
