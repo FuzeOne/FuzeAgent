@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import fuze_security
 import incident_session_router as isr
 
-GOOD_TOKEN = "good-workload-token"
+GOOD_TOKEN = "good-workload-token"  # nosec B105 - test fixture, not a credential
 SUB = "service:alert-session-dispatcher"
 BODY = {
     "brief": "Acknowledge the alert, then investigate.",
