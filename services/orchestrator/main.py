@@ -50,6 +50,11 @@ except ImportError:
     from incident_webhook_router import router as incident_webhook_router
 
 try:
+    from .incident_session_router import router as incident_session_router
+except ImportError:
+    from incident_session_router import router as incident_session_router
+
+try:
     from .agent_lifecycle_router import router as agent_lifecycle_router
 except ImportError:
     from agent_lifecycle_router import router as agent_lifecycle_router
@@ -692,6 +697,8 @@ app.include_router(brain_router)
 app.include_router(app_builds_router)
 # Automated incident remediation & Alertmanager webhook router with Loki consensus
 app.include_router(incident_webhook_router)
+# Alert -> responder session (FuzeInfra alert-session-dispatcher; workload-token auth, off by default)
+app.include_router(incident_session_router)
 # Agent Lifecycle REST API & Streaming Session Management (A-F)
 app.include_router(agent_lifecycle_router)
 
