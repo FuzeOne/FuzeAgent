@@ -41,7 +41,7 @@ info:
     a local JWT fallback otherwise. `main:app` fails closed at boot without either.
   contact:
     name: FuzeAgent
-    url: https://github.com/izzywdev/FuzeAgent
+    url: https://github.com/FuzeOne/FuzeAgent
   license:
     name: UNLICENSED
 servers:

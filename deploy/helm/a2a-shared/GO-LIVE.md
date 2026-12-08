@@ -87,7 +87,7 @@ exactly. **Exactly these 4 SealedSecrets are required for the FuzeAgent-first ro
 | `a2a-mtls-ca` | `ca.crt` | In-cluster mTLS CA (defence-in-depth) — `a2a.auth.mtls.enabled: true` | **Yes (Option B)** |
 | `a2a-card-signing` | `jws.key` | JWS key to sign Agent Cards — `a2a.cardSigning` kept | **Yes (Option B)** |
 
-> **`a2a-repos-git` is NOT needed for this bring-up.** The only tenant (`izzywdev/FuzeAgent`) is a
+> **`a2a-repos-git` is NOT needed for this bring-up.** The only tenant (`FuzeOne/FuzeAgent`) is a
 > PUBLIC repo, so the repo-sync init container clones anonymously and `deploy.reposGitTokenSecretRef`
 > is `null`. Seal an `a2a-repos-git` (`token`) and repoint that ref ONLY when a PRIVATE tenant repo is
 > onboarded.

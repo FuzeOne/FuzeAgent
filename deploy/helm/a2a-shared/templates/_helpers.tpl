@@ -33,7 +33,7 @@ app.kubernetes.io/component: a2a-server
 {{- end -}}
 
 {{/*
-Lowercased repo-name segment ("izzywdev/FuzePlan" -> "fuzeplan"), used as the
+Lowercased repo-name segment ("FuzeOne/FuzePlan" -> "fuzeplan"), used as the
 external host slug per card-projection.md §2:
   https://a2a.<repo-slug>.prod.fuzefront.com/rpc
 Argument: the tenant's `repo` string.

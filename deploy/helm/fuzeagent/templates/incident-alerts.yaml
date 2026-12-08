@@ -12,7 +12,7 @@ metadata:
 # (`{namespace=~"..."} |= "Input/output error"`). From 2026-10-13 it kept the shared
 # Prometheus crash-looping for 15 days, which turned off metric alerting for every
 # product. That alert now lives in Loki, where log queries belong:
-# izzywdev/FuzeInfra helm/fuzeinfra/loki-rules/fuzeinfra-log-alerts.yaml
+# FuzeOne/FuzeInfra helm/fuzeinfra/loki-rules/fuzeinfra-log-alerts.yaml
 # (same alertname, labels and annotations). Log-based alerts go there via `@fuze`
 # to FuzeInfra, never here. Check edits with `promtool check rules`.
 data:

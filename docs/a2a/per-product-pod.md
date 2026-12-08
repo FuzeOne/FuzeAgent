@@ -48,7 +48,7 @@ fallback. **Both must exist on the served `ref` or the pod fails to project a ca
 
 ```jsonc
 {
-  "repo": "izzywdev/FuzePlan",
+  "repo": "FuzeOne/FuzePlan",
   "tier": "product",
   "providesTo": ["FuzeSales", "FuzeService"],   // WHO MAY CALL YOU — absent == DENY ALL
   "a2a": {
@@ -147,7 +147,7 @@ a2a:
   # A per-product pod serves ONE tenant. Exactly one entry.
   tenants:
     - tenant: FuzePlan                 # MUST equal the card's AgentInterface.tenant
-      repo: izzywdev/FuzePlan          # projection source
+      repo: FuzeOne/FuzePlan          # projection source
       ref: main                        # YOUR default branch (FuzeFront's is `master`)
       enabled: true                    # the per-tenant gate, independent of a2a.enabled
       entryRole: product-manager

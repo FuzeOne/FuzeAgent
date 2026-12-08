@@ -92,7 +92,7 @@ a2a:
   # is backfilled (FuzeSDLC#54 graph). FuzeAgent first; FuzePlan + the rest follow.
   tenants:
     - tenant: FuzeAgent
-      repo: izzywdev/FuzeAgent
+      repo: FuzeOne/FuzeAgent
       ref: main
       enabled: true
       # OWNER/devops: FuzeAgent's A2A-serving role key from agent-templates/roles/
@@ -104,7 +104,7 @@ a2a:
         apiKeySecretRef: { name: a2a-provider-anthropic, key: api-key }   # SealedSecret
     # FuzeFront — public repo (clones tokenless), default branch master, shared app-layer role.
     - tenant: FuzeFront
-      repo: izzywdev/FuzeFront
+      repo: FuzeOne/FuzeFront
       ref: master
       enabled: true
       entryRole: app-shell-platform
@@ -114,7 +114,7 @@ a2a:
         apiKeySecretRef: { name: a2a-provider-anthropic, key: api-key }   # SealedSecret
     # FuzePlan — PRIVATE (a2a-repos-git token), default branch main, product-manager role.
     - tenant: FuzePlan
-      repo: izzywdev/FuzePlan
+      repo: FuzeOne/FuzePlan
       ref: main
       enabled: true
       entryRole: product-manager
@@ -138,7 +138,7 @@ deploy:
   ingressClassName: traefik
   agentProvider: anthropic
   gitImage: alpine/git:latest
-  # FuzeAgent-first bring-up: the only tenant (izzywdev/FuzeAgent) is a PUBLIC repo, so the
+  # FuzeAgent-first bring-up: the only tenant (FuzeOne/FuzeAgent) is a PUBLIC repo, so the
   # repo-sync init container clones anonymously — no a2a-repos-git SealedSecret needed. Set this
   # to { name: a2a-repos-git, key: token } (+ seal that secret) ONLY when a PRIVATE tenant repo
   # is onboarded. Keeping the hardened operator secret set to exactly 4 (GO-LIVE §2).

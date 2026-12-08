@@ -41,7 +41,7 @@ new deployment (enable-your-pod.md):
 a2a:
   tenants:
     - tenant: FuzePlan
-      repo: izzywdev/FuzePlan
+      repo: FuzeOne/FuzePlan
       ref: main
       enabled: true            # only after the serving role (precondition 2) ships
       entryRole: product-manager

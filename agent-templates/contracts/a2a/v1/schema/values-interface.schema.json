@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/izzywdev/FuzeAgent/agent-templates/contracts/a2a/v1/schema/values-interface.schema.json",
+  "$id": "https://github.com/FuzeOne/FuzeAgent/agent-templates/contracts/a2a/v1/schema/values-interface.schema.json",
   "title": "A2A server — Helm values INTERFACE (contract only)",
   "description": "The values contract a product or exec role sets to be served by an A2A server. This file is the INTERFACE, not the chart: it defines the value names, types, defaults and invariants that devops-engineer's chart MUST honour. No templates, no Deployment, no Service, no Argo Application is defined or implied here — those are devops-engineer's slice, gated on this contract.\n\nTOPOLOGY (amended in contract v1.2.0). v1.0 assumed exactly ONE shared server (decision #2), so per-repo configuration was DATA and onboarding a product meant an entry in `tenants`, never a new deployment. That remains the DEFAULT and is unchanged for the existing `a2a-shared` deployment. It is no longer the ONLY topology: a product may instead run its OWN A2A pod serving a single tenant, for compartmentalisation and blast-radius containment. The two shapes use the SAME values document and differ only in (a) how many entries `tenants` carries and (b) `inClusterUrl`, which a per-product pod MUST set to its own Service — the card is the callable contract, so a pod that does not advertise its own address is unreachable no matter how healthy it looks.",
   "type": "object",

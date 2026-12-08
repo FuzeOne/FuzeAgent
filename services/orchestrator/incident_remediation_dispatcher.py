@@ -29,7 +29,7 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 GITHUB_API_BASE = os.getenv("GITHUB_API_BASE", "https://api.github.com")
-DEFAULT_TARGET_REPO = os.getenv("INCIDENT_GITHUB_REPO", "izzywdev/FuzeAgent")
+DEFAULT_TARGET_REPO = os.getenv("INCIDENT_GITHUB_REPO", "FuzeOne/FuzeAgent")
 
 
 @dataclass

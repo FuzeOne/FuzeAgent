@@ -68,7 +68,7 @@ a2a:
   # onto A2A — no new chart, no new pod. Empty by default.
   # Shape (see $defs/tenant in the interface schema):
   #   - tenant: FuzePlan               # routing key; == card AgentInterface.tenant
-  #     repo: izzywdev/FuzePlan        # projection source (owner/name)
+  #     repo: FuzeOne/FuzePlan        # projection source (owner/name)
   #     ref: main                      # git ref manifest/roles are read from
   #     enabled: true                  # per-tenant gate (independent of server gate)
   #     entryRole: product-manager     # overrides manifest.a2a.entryRole

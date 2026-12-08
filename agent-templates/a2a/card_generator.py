@@ -295,7 +295,7 @@ def project_product_card(
     ``tenant`` is the routing key advertised in the card's ``AgentInterface.tenant``.
     It defaults to the repo name (the single-tenant-per-repo case), but MUST be passed
     when a tenant's name differs from its repo — otherwise a distinct tenant over an
-    existing repo (e.g. ``FuzeInfraOps`` over ``izzywdev/FuzeAgent``) would advertise
+    existing repo (e.g. ``FuzeInfraOps`` over ``FuzeOne/FuzeAgent``) would advertise
     ``tenant: "FuzeAgent"``, violating the values-interface rule that the tenant key
     equals ``AgentInterface.tenant``.
 

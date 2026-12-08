@@ -14,7 +14,7 @@ it has carried four Application manifests the whole time, and FuzeInfra's
 them, i.e. it is built on the assumption that this repo authors them.
 
 FuzeInfra's own onboarding contract
-([`docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md`](https://github.com/izzywdev/FuzeInfra/blob/main/docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md)):
+([`docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md`](https://github.com/FuzeOne/FuzeInfra/blob/main/docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md)):
 
 > Boundary: the consumer owns its `deploy/**` (Helm/kustomize + Argo Applications
 > + sealed secrets). FuzeInfra owns the cluster, Argo, the tunnel, and the shared
@@ -101,7 +101,7 @@ in `values-prod.yaml` but `templates/deployment.yaml` mounts an `emptyDir` for
 
 | Field | Value |
 |---|---|
-| `repoURL` | `https://github.com/izzywdev/FuzeAgent.git` |
+| `repoURL` | `https://github.com/FuzeOne/FuzeAgent.git` |
 | `path` | `deploy/helm/fuzeagent` |
 | `targetRevision` | `main` |
 | `helm.valueFiles` | `values-prod.yaml` |
