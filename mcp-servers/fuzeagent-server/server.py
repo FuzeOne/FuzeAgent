@@ -2493,7 +2493,7 @@ class FuzeAgentMCPServer:
                     {
                         "status": "healthy",
                         "api_connection": "ok",
-                        "mcp_tools": 20,  # Updated to include Goals management tools
+                        "mcp_tools": 27,
                         "server_type": "sse",
                         "organizations_count": org_count,
                     }
