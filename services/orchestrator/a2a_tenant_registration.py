@@ -190,7 +190,7 @@ def _authorize_self_registration(user: CurrentUser, body: Dict[str, Any]) -> Non
 
     if not caller_repo or not isinstance(caller_repo, str):
         logger.warning(
-            "a2a.tenants.register denied: credential carries no %r claim (principal=%s)",
+            "a2a.tenants.register denied: caller identity has no %r claim (principal=%s)",
             A2A_TENANT_CALLER_CLAIM,
             user.id,
         )
