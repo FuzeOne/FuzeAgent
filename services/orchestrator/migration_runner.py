@@ -46,6 +46,10 @@ class MigrationRunner:
         migration_files = []
         if self.migrations_dir.exists():
             for file_path in sorted(self.migrations_dir.glob("*.sql")):
+                # NNN_rollback.sql / NNN_<name>_rollback.sql are down-migrations,
+                # applied only by rollback; never treat them as pending forward ones.
+                if file_path.stem.endswith("_rollback"):
+                    continue
                 # Extract version from filename (e.g., "001_add_schema.sql" -> "001")
                 version = file_path.stem.split("_")[0]
                 if version not in applied:
@@ -112,6 +116,11 @@ class MigrationRunner:
 
         try:
             rollback_file = self.migrations_dir / f"{version}_rollback.sql"
+            if not rollback_file.exists():
+                # Also accept the named form: NNN_<name>_rollback.sql
+                named = sorted(self.migrations_dir.glob(f"{version}_*_rollback.sql"))
+                if named:
+                    rollback_file = named[0]
             if not rollback_file.exists():
                 logger.error(f"❌ Rollback file not found: {rollback_file}")
                 return
