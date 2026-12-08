@@ -4,6 +4,7 @@ name: Release (images + GitOps bump)
 # commit SHA, then bump the four image tags in values-prod.yaml and commit.
 # Argo CD (run by FuzeInfra) sees the git change and rolls out the new images.
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -42,8 +43,8 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: izzywdev
+          password: ${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Compute image tag
         id: tag
@@ -88,7 +89,7 @@ jobs:
           # history) -- see services/ui-react/Dockerfile + .npmrc, and matches
           # build-agent-images-base's npm_token secret below.
           secrets: |
-            github_token=${{ secrets.GITHUB_TOKEN }}
+            github_token=${{ secrets.NODE_AUTH_TOKEN || secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
           tags: |
             ghcr.io/izzywdev/fuzeagent-ui:${{ steps.tag.outputs.sha }}
             ghcr.io/izzywdev/fuzeagent-ui:latest
@@ -199,8 +200,8 @@ jobs:
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: izzywdev
+          password: ${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
       - name: Build and push claude-runner-base
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
@@ -208,7 +209,7 @@ jobs:
           push: true
           # BuildKit secret mount — token never stored in image layer or metadata
           secrets: |
-            npm_token=${{ secrets.GITHUB_TOKEN }}
+            npm_token=${{ secrets.NODE_AUTH_TOKEN || secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
           tags: |
             ghcr.io/izzywdev/fuzeagent/claude-runner-base:latest
             ghcr.io/izzywdev/fuzeagent/claude-runner-base:${{ github.sha }}
@@ -239,8 +240,8 @@ jobs:
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: izzywdev
+          password: ${{ secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
       - name: Build and push ${{ matrix.image.name }}
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
