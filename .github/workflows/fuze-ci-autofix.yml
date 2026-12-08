@@ -1,4 +1,4 @@
-# fuze:managed template=fuze-ci-autofix.yml baseline=v1 digest=sha256:586e8d6c24923efb42b62be2980fe91881189a212614b3e85afd280b5cc5c9e4
+# fuze:managed template=fuze-ci-autofix.yml baseline=v1 digest=sha256:8e6eb4c35bea0e4e268a408f1dce3e0bd70c98d940c920bd83ead88adf08eff4
 name: Fuze Auto-Fix CI
 
 # RENAMED from claude-ci-autofix.yml (the claude-* -> fuze-* fleet rename; see
@@ -6,7 +6,7 @@ name: Fuze Auto-Fix CI
 # rename, not a permanent dual-track split like those pairs.
 #
 # SELF-CONTAINED (inlined) as of the FuzeSDLC#758 fix. This job used to be a `uses:`
-# call into izzywdev/FuzeSDLC's reusable-claude-ci-autofix.yml. A PUBLIC repo cannot
+# call into FuzeOne/FuzeSDLC's reusable-claude-ci-autofix.yml. A PUBLIC repo cannot
 # resolve a reusable workflow hosted in a PRIVATE repo -- FuzeSDLC is private -- so on
 # every oss-public consumer (FuzeInfra, FuzeFront, FuzeAgent, FuzeKeys, FuzeX) this
 # call failed at STARTUP ("workflow was not found") and auto-fix had never run once.

@@ -6,7 +6,7 @@
     "url": "https://github.com/izzywdev"
   },
   "version": "1.0.0",
-  "documentationUrl": "https://github.com/izzywdev/FuzePlan",
+  "documentationUrl": "https://github.com/FuzeOne/FuzePlan",
   "supportedInterfaces": [
     {
       "url": "http://a2a-shared.fuzeagent.svc.cluster.local:8080/rpc",

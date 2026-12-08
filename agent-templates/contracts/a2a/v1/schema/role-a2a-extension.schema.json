@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/izzywdev/FuzeAgent/agent-templates/contracts/a2a/v1/schema/role-a2a-extension.schema.json",
+  "$id": "https://github.com/FuzeOne/FuzeAgent/agent-templates/contracts/a2a/v1/schema/role-a2a-extension.schema.json",
   "title": "A2A additions to agent-templates/roles/*/role.json",
   "description": "OPTIONAL additive block on the existing role manifest (agent-templates/schema/role-manifest.schema.json). Every field here has a derived default, so NO existing role.json needs editing for A2A to work — the projection reads `role`, `name`, `description`, `services`, `metadata` and `coordinator`, all of which already exist.\n\nThis block exists only to let a role improve its own discoverability (examples/tags) and to let a role opt OUT of being published. Adding this block to role-manifest.schema.json is a devops/backend task gated on this contract; it is not performed in the contract PR.",
   "type": "object",

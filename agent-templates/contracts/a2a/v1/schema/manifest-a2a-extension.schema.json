@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/izzywdev/FuzeAgent/agent-templates/contracts/a2a/v1/schema/manifest-a2a-extension.schema.json",
+  "$id": "https://github.com/FuzeOne/FuzeAgent/agent-templates/contracts/a2a/v1/schema/manifest-a2a-extension.schema.json",
   "title": "A2A additions to .fuze/manifest.json",
   "description": "NORMATIVE schema for the manifest fields the A2A card projection and the authZ allowlist read. This is an ADDITIVE extension to the existing per-repo .fuze/manifest.json; it does not redefine the manifest. Fields already present family-wide (repo, tier, expert) are declared here only because the projection depends on them.\n\nIMPORTANT — VERIFIED GAP: `dependsOn`/`providesTo` are NOT universally present. As of freezing they exist on 4 of the surveyed repos (FuzeBI, FuzeExecutive, FuzeSales, FuzeService) and are ABSENT from FuzeAgent, FuzeInfra, FuzeFront, FuzeKeys, FuzePlan, FuzeContact, FuzeHub, FuzeSocial, FuzeDeploy, FuzeSDLC. Backfilling them is a precondition for enabling A2A on those repos, tracked as a devops/platform-governance task — NOT part of this contract PR. Until a repo declares them, the callee MUST deny (see authz.md §4, fail-closed).",
   "type": "object",

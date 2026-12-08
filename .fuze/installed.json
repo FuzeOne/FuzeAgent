@@ -73,7 +73,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/design-review-notify.yml": {
@@ -85,7 +85,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/fuze-ci-autofix.yml": {
@@ -97,7 +97,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/fuze-code-review.yml": {
@@ -109,7 +109,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/gate-frames-stamped.yml": {
@@ -121,7 +121,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/gate-required-checks.yml": {
@@ -133,7 +133,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/gate-workflow-drift.yml": {
@@ -145,7 +145,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/label-sync.yml": {
@@ -157,7 +157,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/pages-frames.yml": {
@@ -169,7 +169,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     "governance/federation-contract-policy.json": {
@@ -293,7 +293,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     },
     ".github/workflows/fuze-auto-pr.yml": {
@@ -305,7 +305,7 @@
       "renderVars": {
         "defaultBranch": "main",
         "baselineRef": "v1",
-        "repoName": "izzywdev/FuzeAgent"
+        "repoName": "FuzeOne/FuzeAgent"
       }
     }
   },
