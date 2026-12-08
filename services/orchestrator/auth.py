@@ -16,7 +16,7 @@ deliberately so standalone/offline deployments do not lose capability. It is log
 it is the fallback, never the preference.
 
 This module closes the CRITICAL authorization gaps reported in
-izzywdev/FuzeAgent#6 (appsec BOLA/authz audit). It provides:
+FuzeOne/FuzeAgent#6 (appsec BOLA/authz audit). It provides:
 
   * ``get_current_user`` — a verified-token FastAPI dependency (JWT bearer)
     intended to be applied app-wide via ``FastAPI(dependencies=[...])`` /

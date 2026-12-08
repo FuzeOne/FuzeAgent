@@ -2,7 +2,7 @@
 
 Added in contract **v1.3.0** (additive within v1). Freezes the two orchestrator HTTP operations and
 the record shape behind the runtime-registration topology decided in
-[izzywdev/FuzeAgent#203](https://github.com/izzywdev/FuzeAgent/issues/203).
+[FuzeOne/FuzeAgent#203](https://github.com/FuzeOne/FuzeAgent/issues/203).
 
 ## 0. Why this exists
 

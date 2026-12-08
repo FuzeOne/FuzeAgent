@@ -27,7 +27,7 @@ The grant lives in the **callee's** `.fuze/manifest.json`:
 
 ```jsonc
 {
-  "repo": "izzywdev/FuzePlan",
+  "repo": "FuzeOne/FuzePlan",
   "providesTo": ["FuzeSales", "FuzeService", "FuzeExecutive"],  // AUTHORITATIVE
   "dependsOn":  ["FuzeContact", "FuzeBI"]                       // advisory only
 }

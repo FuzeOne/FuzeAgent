@@ -9,7 +9,7 @@
     "",
     "PRE-EMPTIVE: this repo's harden-gate.yml is canonical-stamped (shared verbatim across all",
     "hardened repos per its own header comment), so gate-vacuous-check has not landed here yet —",
-    "it arrives via FuzeSDLC's governance-sync once izzywdev/FuzeSDLC#191 merges. This file is",
+    "it arrives via FuzeSDLC's governance-sync once FuzeOne/FuzeSDLC#191 merges. This file is",
     "written now so the gate does not immediately red this repo the day it arrives; every entry",
     "below was individually verified (not guessed) at the time this file was written.",
     "",

@@ -39,7 +39,7 @@ class DirectIncidentTriggerRequest(BaseModel):
         example="could not open configuration file /var/lib/postgresql/data/pgdata/postgresql.conf: Input/output error",
     )
     incident_id: Optional[str] = None
-    target_repo: Optional[str] = "izzywdev/FuzeAgent"
+    target_repo: Optional[str] = "FuzeOne/FuzeAgent"
 
 
 class AlertmanagerWebhookPayload(BaseModel):

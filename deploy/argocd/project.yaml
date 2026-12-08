@@ -33,7 +33,7 @@ spec:
 
   # Only this repo may be a source for Applications in this project.
   sourceRepos:
-    - https://github.com/izzywdev/FuzeAgent.git
+    - https://github.com/FuzeOne/FuzeAgent.git
 
   destinations:
     # The product's workloads (deploy/helm/fuzeagent, deploy/helm/a2a-shared,

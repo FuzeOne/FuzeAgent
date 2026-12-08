@@ -23,7 +23,7 @@ statically injected bearer. No wire change: the schemas, cards, error codes, JSO
 methods and state mapping are untouched — this is purely how the CALLER acquires the
 bearer it already had to present (`authz.md` §2, `binding.md` §1). Closes the runtime
 gap left after FuzeFront-side OIDC provisioning
-([izzywdev/FuzeInfra#981](https://github.com/izzywdev/FuzeInfra/issues/981)).
+([FuzeOne/FuzeInfra#981](https://github.com/FuzeOne/FuzeInfra/issues/981)).
 
 ### Added
 
@@ -57,7 +57,7 @@ gap left after FuzeFront-side OIDC provisioning
 
 Additive, backward-compatible MINOR bump within v1. **Runtime tenant registration.** Tenants may now
 be resolved from a runtime DB registry owned by the orchestrator instead of the static
-`a2a.tenants[]` values array. Tracking issue: [izzywdev/FuzeAgent#203](https://github.com/izzywdev/FuzeAgent/issues/203).
+`a2a.tenants[]` values array. Tracking issue: [FuzeOne/FuzeAgent#203](https://github.com/FuzeOne/FuzeAgent/issues/203).
 
 This freezes the **interface** for the new topology; it is the gate the implementer slices build on
 (Slice 1 migration, the orchestrator handlers, Slice 3 server reader, tests, docs). No handler, SQL
