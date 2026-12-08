@@ -65,7 +65,7 @@
       }
     ],
     "entryServer": "fuzeagent",
-    "note": "REAL, not a scaffold — mcp-servers/fuzeagent-server/ serves 20 tools over the hierarchy API. mcp/tools.json provides mutates classification for all 20 tools: 9 mutates:true (assign_task, deploy_agent, create_custom_agent, update_task_status, create_organizational_goal, update_goal_progress, generate_goal_execution_plan, create_goal_conversation, track_goal_progress) and 11 mutates:false (list_*, get_*, assess_goal_deadline_risk). Surface in sync as of PR #2088."
+    "note": "REAL, not a scaffold — mcp-servers/fuzeagent-server/ serves 27 tools over the hierarchy API. mcp/tools.json provides mutates classification for all 27 tools: 13 mutates:true (assign_task, deploy_agent, create_custom_agent, update_task_status, create_organizational_goal, update_goal_progress, generate_goal_execution_plan, create_goal_conversation, track_goal_progress, create_brain, update_brain, delete_brain, associate_brain) and 14 mutates:false (list_*, get_*, assess_goal_deadline_risk). Surface in sync as of PR #2947."
   },
   "providesTo": [
     "Exec-ceo",
