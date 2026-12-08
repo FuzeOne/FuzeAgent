@@ -18,8 +18,8 @@ a2a:
   enabled: true
 
   image:
-    repository: ghcr.io/izzywdev/fuze-a2a
-    tag: 25f319f7941a
+    repository: ghcr.io/fuzeone/fuze-a2a
+    tag: fb8d1aa9382e
     pullPolicy: IfNotPresent
 
   service:
