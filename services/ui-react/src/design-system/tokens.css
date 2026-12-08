@@ -73,7 +73,8 @@
 }
 
 [data-theme='light'],
-.light {
+body.light,
+.fa-shell.light {
   --indigo-500: #6e5cff;
   --cyan-400: #0284c7;
   --accent-color: #6e5cff;
