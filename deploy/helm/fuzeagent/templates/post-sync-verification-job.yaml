@@ -1,0 +1,71 @@
+{{- if and .Values.postSyncVerification .Values.postSyncVerification.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fuzeagent.fullname" . }}-post-prod-verify
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fuzeagent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: post-prod-verify
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        {{- include "fuzeagent.labels" . | nindent 8 }}
+        app.kubernetes.io/component: post-prod-verify
+    spec:
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: post-sync-runner
+          image: {{ .Values.postSyncVerification.image | default "curlimages/curl:8.8.0" | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              echo "Starting FuzeAgent post-sync rollout verification..."
+              
+              UI_HOST="http://ui.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.ui.port | default 3000 }}"
+              ORCH_HOST="http://orchestrator.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.orchestrator.port | default 8000 }}"
+              
+              echo "1. Checking UI health at $UI_HOST/health..."
+              curl -s -f -m 10 "$UI_HOST/health" || { echo "UI health check failed"; exit 1; }
+              echo "UI is healthy."
+
+              echo "2. Checking UI Module Federation remoteEntry at $UI_HOST/apps/fuzeagent/remoteEntry.js..."
+              curl -s -f -m 10 "$UI_HOST/apps/fuzeagent/remoteEntry.js" || { echo "UI remoteEntry check failed"; exit 1; }
+              echo "UI Module Federation remoteEntry is healthy."
+              
+              echo "3. Checking Orchestrator health at $ORCH_HOST/health..."
+              curl -s -f -m 10 "$ORCH_HOST/health" || { echo "Orchestrator health check failed"; exit 1; }
+              echo "Orchestrator is healthy."
+              
+              echo "4. Checking Agent templates endpoint at $ORCH_HOST/api/templates..."
+              curl -s -f -m 10 "$ORCH_HOST/api/templates" || { echo "Agent templates endpoint check failed"; exit 1; }
+              echo "Agent templates endpoint is responding."
+              
+              echo "5. Checking Agent list endpoint at $ORCH_HOST/api/agents..."
+              curl -s -f -m 10 "$ORCH_HOST/api/agents" || { echo "Agent list endpoint check failed"; exit 1; }
+              echo "Agent list endpoint is responding."
+              
+              echo "6. Checking Multi-Tier Brain list endpoint at $ORCH_HOST/api/brains..."
+              curl -s -f -m 10 "$ORCH_HOST/api/brains" || { echo "Multi-Tier Brain list check failed"; exit 1; }
+              echo "Multi-Tier Brain list is healthy."
+              
+              echo "FuzeAgent post-sync rollout verification succeeded!"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+{{- end }}

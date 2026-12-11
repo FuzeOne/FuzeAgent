@@ -4,11 +4,11 @@ import mdx from '@mdx-js/rollup'
 import federation from '@originjs/vite-plugin-federation'
 import path from 'path'
 
-// Module Federation contract (must match the FuzeFront app-registry builtin manifest):
+// Module Federation contract (must match registration/manifest.json — slug: "fuzeagent"):
 //   scope  = "fuzeagentApp"        (federation `name`)
 //   module = "./FuzeAgentApp"      (exposed module)
-//   remoteEntry served at https://fuzeagent.prod.fuzefront.com/remoteEntry.js
-// React / react-dom are shared singletons so FuzeFront's React instance is reused.
+//   remoteEntry served SAME-ORIGIN under the FuzeFront portal shell at
+//   https://app.fuzefront.com/apps/fuzeagent/remoteEntry.js
 export default defineConfig({
   plugins: [
     { enforce: 'pre', ...mdx() },
@@ -19,22 +19,26 @@ export default defineConfig({
       exposes: {
         './FuzeAgentApp': './src/App',
       },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      shared: ['react', 'react-dom'] as any,
+      shared: {
+        react: { singleton: true, requiredVersion: '^19.0.0' },
+        'react-dom': { singleton: true, requiredVersion: '^19.0.0' },
+      } as any,
     }),
   ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      "@izzywdev/fuzefront-design-system": path.resolve(__dirname, "../../../FuzeFront/design-system"),
+      "@fuzefront/design-system": path.resolve(__dirname, "../../../FuzeFront/design-system"),
     },
   },
-  // Served at the root of fuzeagent.prod.fuzefront.com.
-  // remoteEntry.js → https://fuzeagent.prod.fuzefront.com/remoteEntry.js
-  base: '/',
+  base: '/apps/fuzeagent/',
   build: {
     target: 'esnext',
     minify: false,
-    cssCodeSplit: false,
+    // Flat output (no nested assets/ subdir): mirrors other Fuze federated apps
+    // and ensures remoteEntry.js is emitted directly at /apps/fuzeagent/remoteEntry.js
+    assetsDir: '',
   },
   server: {
     host: '0.0.0.0',

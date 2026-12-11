@@ -9,38 +9,53 @@
 
 # Private GHCR pull secret (sealed; name must match the SealedSecret exactly).
 imagePullSecrets:
-  - name: ghcr-pull
+  - name: ghcr-pull-fuzeone
+
+imageRegistry:
+  secretName: harbor-registry-creds
 
 orchestrator:
   image:
-    repository: ghcr.io/izzywdev/fuzeagent-orchestrator
-    tag: 51f12786811a
+    repository: ghcr.io/fuzeone/fuzeagent-orchestrator
+    tag: 3ed068fcf1e8
   # First-light guardrails (also the chart default; pinned here for clarity).
   execution:
-    autonomous: false
-    multiAgent: false
-    fileOps: false
+    autonomous: true
+    multiAgent: true
+    fileOps: true
     mcp: true
   # CORS allowlist = the same-origin admin host (the UI nginx proxies /api/* to
   # the orchestrator, so the browser Origin is the ingress host).
   runMigrations: true
   auth:
+    # Identity + authorization are the FuzeFront platform's. The orchestrator calls
+    # the FuzeFront Security API in-cluster (GET /v1/security/session,
+    # POST /v1/security/authz/check) — it holds no signing key and names no
+    # identity/policy vendor. The public app.fuzefront.com host is deliberately NOT
+    # used: server-to-server traffic stays inside the cluster.
+    #
+    # PREREQ (FuzeFront/FuzeInfra, delegate via @claude): a NetworkPolicy admitting
+    # fuzeagent -> fuzefront-backend:3001, alongside the existing allowances, exactly
+    # as the A2A JWKS path was admitted. Without it every decision fails CLOSED
+    # (403) rather than degrading open.
+    securityBaseUrl: "http://fuzefront-backend.fuzefront.svc.cluster.local:3001/api"
+    securityTimeoutSeconds: 5
     corsAllowOrigins: "https://fuzeagent.prod.fuzefront.com"
 
 hierarchyApi:
   image:
-    repository: ghcr.io/izzywdev/fuzeagent-hierarchy-api
-    tag: 51f12786811a
+    repository: ghcr.io/fuzeone/fuzeagent-hierarchy-api
+    tag: 3ed068fcf1e8
 
 ui:
   image:
-    repository: ghcr.io/izzywdev/fuzeagent-ui
-    tag: 51f12786811a
+    repository: ghcr.io/fuzeone/fuzeagent-ui
+    tag: 3ed068fcf1e8
 
 mcpServer:
   image:
-    repository: ghcr.io/izzywdev/fuzeagent-mcp-server
-    tag: 51f12786811a
+    repository: ghcr.io/fuzeone/fuzeagent-mcp-server
+    tag: 3ed068fcf1e8
 
 # Admin console — host sits under the *.prod.fuzefront.com wildcard, which is
 # already behind Cloudflare Access email-OTP + routed through the CF tunnel to
@@ -50,3 +65,44 @@ ingress:
   className: traefik
   host: fuzeagent.prod.fuzefront.com
   annotations: {}
+
+# federatedMount is ON in prod: FuzeFront's app-registry builtin for
+# "fuzeagent" (backend/applications/src/app-registry/builtins.ts, moved
+# same-origin by FuzeFront migration 009) now resolves remoteEntry against
+# app.fuzefront.com/apps/fuzeagent/, so this namespace's own Ingress on that
+# host must exist for the portal to reach the `ui` Service in-cluster. Host is
+# deliberately FuzeFront's own app.fuzefront.com, not this repo's ingress.host
+# above (that one is the separate public admin console). `path` inherits
+# values.yaml's default (`/apps/fuzeagent`), which MUST keep matching the UI's
+# vite `base` (services/ui-react/vite.config.ts) and the vendored
+# registration/manifest.json's integration.remoteEntry exactly.
+federatedMount:
+  enabled: true
+  host: app.fuzefront.com
+
+postgres:
+  storageClassName: local-path
+  claimName: postgres-data-v2
+
+redis:
+  storageClassName: local-path
+  claimName: redis-data-v2
+
+rabbitmq:
+  storageClassName: local-path
+  claimName: rabbitmq-data-v2
+
+# In-cluster Harbor Container Registry for runtime user & agent sandboxes
+sandboxes:
+  registry:
+    host: "harbor.prod.fuzefront.com"
+    inClusterHost: "harbor-core.harbor.svc.cluster.local"
+    project: "sandboxes"
+    pullSecretName: "harbor-pull-secret"
+
+# Post-sync verification job executed by ArgoCD hook after rollout reaches healthy state
+postSyncVerification:
+  enabled: true
+  image: "curlimages/curl:8.8.0"
+
+

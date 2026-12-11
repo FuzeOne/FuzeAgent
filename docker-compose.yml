@@ -58,10 +58,21 @@ services:
       ENABLE_MCP_INTEGRATION: "true"
       # Security and encryption
       ENCRYPTION_KEY: ${ENCRYPTION_KEY}
-      # Authentication (issue #6 / PR #7): JWT verification material so the
+      # Identity + authorization via the FuzeFront Security API. Set this to the
+      # FuzeFront API base (including /api) and the orchestrator resolves callers
+      # with GET /v1/security/session and asks POST /v1/security/authz/check for
+      # every decision — no signing key, no identity/policy vendor. Empty by
+      # default so a standalone `docker compose up` keeps working on the legacy
+      # local-verification path below.
+      FUZEFRONT_SECURITY_BASE_URL: ${FUZEFRONT_SECURITY_BASE_URL:-}
+      FUZEFRONT_SECURITY_TIMEOUT_SECONDS: ${FUZEFRONT_SECURITY_TIMEOUT_SECONDS:-5}
+      # Machine token for calls FuzeAgent makes on its OWN behalf (not a user's).
+      FUZEFRONT_SECURITY_SERVICE_TOKEN: ${FUZEFRONT_SECURITY_SERVICE_TOKEN:-}
+      # Legacy fallback (issue #6 / PR #7): local JWT verification material so the
       # global Depends(get_current_user) fails CLOSED (401) for unauthenticated
-      # requests on the published :8000 surface. Required — the app rejects all
-      # non-public routes when no secret/key is configured.
+      # requests on the published :8000 surface. Used ONLY when
+      # FUZEFRONT_SECURITY_BASE_URL is empty — the app rejects all non-public
+      # routes when neither is configured.
       JWT_SECRET: ${JWT_SECRET}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-}
@@ -79,10 +90,13 @@ services:
     user: root
     # SECURITY (PR #7): do NOT override the image entrypoint. The hardened
     # entrypoint.sh runs migrations and launches the AUTHENTICATED app
-    # `main:app` (global Depends(get_current_user) + non-wildcard CORS + BOLA
-    # authz). The previous `simple_main:app` override published a demo app with
-    # ZERO authN and allow_origins=["*"]+credentials on 0.0.0.0:8000.
-    # simple_main.py is an in-memory demo and is NOT the production surface.
+    # `main:app` (require_auth on routes + non-wildcard CORS + BOLA authz).
+    # An earlier `simple_main:app` override here published a demo app with ZERO
+    # authN and allow_origins=["*"]+credentials on 0.0.0.0:8000. That override
+    # was withdrawn in PR #7 and simple_main.py itself has now been deleted, so
+    # the unauthenticated surface no longer exists to be re-published by a
+    # future override. Removing the file was the point: while it existed, its
+    # own docstring claimed a global auth dependency it did not have.
     volumes:
       - orchestrator_workspaces:/app/workspaces
       - orchestrator_backups:/app/.fuzeagent/backups

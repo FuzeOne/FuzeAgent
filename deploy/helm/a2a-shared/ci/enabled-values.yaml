@@ -4,7 +4,7 @@
 a2a:
   enabled: true
   image:
-    repository: ghcr.io/izzywdev/fuzeagent-a2a
+    repository: ghcr.io/izzywdev/fuze-a2a
     tag: "0.0.0-ci"
     pullPolicy: IfNotPresent
   service:
@@ -28,7 +28,7 @@ a2a:
     keyId: a2a-v1
   tenants:
     - tenant: FuzePlan
-      repo: izzywdev/FuzePlan
+      repo: FuzeOne/FuzePlan
       ref: main
       enabled: true
       entryRole: product-manager
@@ -41,7 +41,7 @@ a2a:
         vaultIds: [fuzeplan]
         memoryResources: [handoff]
     - tenant: FuzeSales
-      repo: izzywdev/FuzeSales
+      repo: FuzeOne/FuzeSales
       ref: main
       enabled: true
       external: true

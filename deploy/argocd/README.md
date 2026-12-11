@@ -14,7 +14,7 @@ it has carried four Application manifests the whole time, and FuzeInfra's
 them, i.e. it is built on the assumption that this repo authors them.
 
 FuzeInfra's own onboarding contract
-([`docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md`](https://github.com/izzywdev/FuzeInfra/blob/main/docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md)):
+([`docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md`](https://github.com/FuzeOne/FuzeInfra/blob/main/docs/CONSUMER_ONBOARDING_SHARED_CLUSTER.md)):
 
 > Boundary: the consumer owns its `deploy/**` (Helm/kustomize + Argo Applications
 > + sealed secrets). FuzeInfra owns the cluster, Argo, the tunnel, and the shared
@@ -67,7 +67,7 @@ open question for the whole family, so here is the evidence rather than a claim:
   `valueFiles: [values-prod.yaml]`, `destination.namespace: fuzeagent`, with
   `automated: {prune: true, selfHeal: true}`.
 - `deploy/helm/a2a-shared/values-prod.yaml` **on `main`** has `a2a.enabled: true`
-  and a pinned image `ghcr.io/izzywdev/fuzeagent-a2a:e2d7d1c2b55a`.
+  and a pinned image `ghcr.io/izzywdev/fuze-a2a:e2d7d1c2b55a`.
 - `helm template` against those prod values renders a **Deployment and a Service
   both named `a2a-shared`, port 8080**, whose selector matches exactly one
   workload — i.e. precisely the address the image hardcodes on every Agent Card
@@ -101,7 +101,7 @@ in `values-prod.yaml` but `templates/deployment.yaml` mounts an `emptyDir` for
 
 | Field | Value |
 |---|---|
-| `repoURL` | `https://github.com/izzywdev/FuzeAgent.git` |
+| `repoURL` | `https://github.com/FuzeOne/FuzeAgent.git` |
 | `path` | `deploy/helm/fuzeagent` |
 | `targetRevision` | `main` |
 | `helm.valueFiles` | `values-prod.yaml` |

@@ -4,6 +4,7 @@ name: Release (images + GitOps bump)
 # commit SHA, then bump the four image tags in values-prod.yaml and commit.
 # Argo CD (run by FuzeInfra) sees the git change and rolls out the new images.
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -56,8 +57,8 @@ jobs:
           file: services/orchestrator/Dockerfile
           push: true
           tags: |
-            ghcr.io/izzywdev/fuzeagent-orchestrator:${{ steps.tag.outputs.sha }}
-            ghcr.io/izzywdev/fuzeagent-orchestrator:latest
+            ghcr.io/fuzeone/fuzeagent-orchestrator:${{ steps.tag.outputs.sha }}
+            ghcr.io/fuzeone/fuzeagent-orchestrator:latest
           cache-from: type=gha,scope=orchestrator
           cache-to: type=gha,mode=max,scope=orchestrator
 
@@ -68,8 +69,8 @@ jobs:
           file: Dockerfile.hierarchy
           push: true
           tags: |
-            ghcr.io/izzywdev/fuzeagent-hierarchy-api:${{ steps.tag.outputs.sha }}
-            ghcr.io/izzywdev/fuzeagent-hierarchy-api:latest
+            ghcr.io/fuzeone/fuzeagent-hierarchy-api:${{ steps.tag.outputs.sha }}
+            ghcr.io/fuzeone/fuzeagent-hierarchy-api:latest
           cache-from: type=gha,scope=hierarchy
           cache-to: type=gha,mode=max,scope=hierarchy
 
@@ -82,9 +83,16 @@ jobs:
           # No VITE_API_URL build-arg: config/api.ts derives the API base from
           # window.location.origin in production, and the UI's own nginx proxies
           # same-origin /api/orchestrator + /api/hierarchy to the backends.
+          # services/ui-react depends on the private @izzywdev/fuzefront-identity
+          # package (GitHub Packages); the Dockerfile's npm-ci layer reads it via
+          # a BuildKit secret (never a build-arg, which would bake it into image
+          # history) -- see services/ui-react/Dockerfile + .npmrc, and matches
+          # build-agent-images-base's npm_token secret below.
+          secrets: |
+            github_token=${{ secrets.NODE_AUTH_TOKEN || secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
           tags: |
-            ghcr.io/izzywdev/fuzeagent-ui:${{ steps.tag.outputs.sha }}
-            ghcr.io/izzywdev/fuzeagent-ui:latest
+            ghcr.io/fuzeone/fuzeagent-ui:${{ steps.tag.outputs.sha }}
+            ghcr.io/fuzeone/fuzeagent-ui:latest
           cache-from: type=gha,scope=ui
           cache-to: type=gha,mode=max,scope=ui
 
@@ -95,8 +103,8 @@ jobs:
           file: mcp-servers/fuzeagent-server/Dockerfile
           push: true
           tags: |
-            ghcr.io/izzywdev/fuzeagent-mcp-server:${{ steps.tag.outputs.sha }}
-            ghcr.io/izzywdev/fuzeagent-mcp-server:latest
+            ghcr.io/fuzeone/fuzeagent-mcp-server:${{ steps.tag.outputs.sha }}
+            ghcr.io/fuzeone/fuzeagent-mcp-server:latest
           cache-from: type=gha,scope=mcp
           cache-to: type=gha,mode=max,scope=mcp
 
@@ -111,8 +119,8 @@ jobs:
           file: agent-templates/a2a/Dockerfile
           push: true
           tags: |
-            ghcr.io/izzywdev/fuzeagent-a2a:${{ steps.tag.outputs.sha }}
-            ghcr.io/izzywdev/fuzeagent-a2a:latest
+            ghcr.io/fuzeone/fuze-a2a:${{ steps.tag.outputs.sha }}
+            ghcr.io/fuzeone/fuze-a2a:latest
           cache-from: type=gha,scope=a2a
           cache-to: type=gha,mode=max,scope=a2a
 
@@ -122,10 +130,12 @@ jobs:
         run: |
           SHA="${{ steps.tag.outputs.sha }}"
           BRANCH="release/gitops-bump-${SHA}"
-          # Rewrites the four app-image `tag:` lines. Datastore images are single
-          # `image:` strings (no tag: key), so they are untouched.
+          # Rewrites the four app-image `tag:` lines (and migrates repo namespace to ghcr.io/fuzeone
+          # atomically once the new images are pushed). Datastore images have no tag: key so are untouched.
+          sed -i -E "s|ghcr\.io/izzywdev/fuzeagent-|ghcr.io/fuzeone/fuzeagent-|g" deploy/helm/fuzeagent/values-prod.yaml
           sed -i -E "s/^(\s*tag:).*/\1 ${SHA}/" deploy/helm/fuzeagent/values-prod.yaml
-          # a2a-shared overlay has exactly one `tag:` key (the a2a image) — same rewrite.
+          # a2a-shared overlay has exactly one `tag:` key (the a2a image) — same atomic rewrite.
+          sed -i -E "s|ghcr\.io/izzywdev/fuze-a2a|ghcr.io/fuzeone/fuze-a2a|g" deploy/helm/a2a-shared/values-prod.yaml
           sed -i -E "s/^(\s*tag:).*/\1 ${SHA}/" deploy/helm/a2a-shared/values-prod.yaml
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
@@ -142,6 +152,37 @@ jobs:
             --base main --head "${BRANCH}")
           GH_TOKEN="${{ secrets.GH_APPROVE_TOKEN }}" gh pr review "${PR_URL}" --approve -b "Automated GitOps release"
           GH_TOKEN="${{ secrets.GH_APPROVE_TOKEN }}" gh pr merge "${PR_URL}" --admin --squash --delete-branch
+
+      - name: Create GitHub Release
+        # Every prior run of this job built and shipped images but never recorded
+        # a tag or a Release object anywhere -- `gh api repos/.../releases/latest`
+        # 404s and `tags` is empty even though dozens of these runs have succeeded.
+        # This closes that gap: one Release per successful build, named after the
+        # same short SHA already used for the image tags above, so the Release is
+        # directly traceable to what actually got built and rolled out. Uses the
+        # job's default GITHUB_TOKEN (contents: write, already granted) -- this
+        # only creates a tag + Release via the API, it never pushes to the
+        # protected `main` branch, so it needs no elevated/admin token.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA="${{ steps.tag.outputs.sha }}"
+          TAG="release-${SHA}"
+          cat > /tmp/release-notes.md <<EOF
+          Images built and published from commit \`${GITHUB_SHA}\`, then rolled
+          out to prod via the GitOps bump PR merged to \`main\` earlier in this
+          same workflow run.
+
+          - \`ghcr.io/fuzeone/fuzeagent-orchestrator:${SHA}\`
+          - \`ghcr.io/fuzeone/fuzeagent-hierarchy-api:${SHA}\`
+          - \`ghcr.io/fuzeone/fuzeagent-ui:${SHA}\`
+          - \`ghcr.io/fuzeone/fuzeagent-mcp-server:${SHA}\`
+          - \`ghcr.io/fuzeone/fuze-a2a:${SHA}\`
+          EOF
+          gh release create "${TAG}" \
+            --target "${GITHUB_SHA}" \
+            --title "FuzeAgent ${TAG}" \
+            --notes-file /tmp/release-notes.md
 
   # ---------------------------------------------------------------------------
   # claude-runner image library (Track 4)
@@ -170,10 +211,10 @@ jobs:
           push: true
           # BuildKit secret mount — token never stored in image layer or metadata
           secrets: |
-            npm_token=${{ secrets.GITHUB_TOKEN }}
+            npm_token=${{ secrets.NODE_AUTH_TOKEN || secrets.GHCR_PAT || secrets.GITHUB_TOKEN }}
           tags: |
-            ghcr.io/izzywdev/fuzeagent/claude-runner-base:latest
-            ghcr.io/izzywdev/fuzeagent/claude-runner-base:${{ github.sha }}
+            ghcr.io/fuzeone/fuzeagent/claude-runner-base:latest
+            ghcr.io/fuzeone/fuzeagent/claude-runner-base:${{ github.sha }}
           cache-from: type=gha,scope=claude-runner-base
           cache-to: type=gha,mode=max,scope=claude-runner-base
 
@@ -209,7 +250,7 @@ jobs:
           context: ${{ matrix.image.context }}
           push: true
           tags: |
-            ghcr.io/izzywdev/fuzeagent/${{ matrix.image.name }}:latest
-            ghcr.io/izzywdev/fuzeagent/${{ matrix.image.name }}:${{ github.sha }}
+            ghcr.io/fuzeone/fuzeagent/${{ matrix.image.name }}:latest
+            ghcr.io/fuzeone/fuzeagent/${{ matrix.image.name }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}

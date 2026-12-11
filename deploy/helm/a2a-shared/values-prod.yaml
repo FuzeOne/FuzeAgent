@@ -6,7 +6,7 @@
 #   - every REPLACE_ME below is set (oidcIssuerUrl, tenant entryRole),
 #   - every referenced SealedSecret exists in the fuzeagent namespace,
 #   - and the merge uses a CLEAN squash message (no "[skip ci]" — otherwise
-#     release.yml will NOT build/push the fuzeagent-a2a image or bump the tag).
+#     release.yml will NOT build/push the fuze-a2a image or bump the tag).
 # Until merged, this file is not on main, so Argo continues to render nothing.
 #
 # The single `tag:` line below is rewritten to the built commit SHA by
@@ -18,8 +18,8 @@ a2a:
   enabled: true
 
   image:
-    repository: ghcr.io/izzywdev/fuzeagent-a2a
-    tag: 51f12786811a
+    repository: ghcr.io/izzywdev/fuze-a2a
+    tag: 25f319f7941a
     pullPolicy: IfNotPresent
 
   service:
@@ -28,7 +28,31 @@ a2a:
 
   protocolVersion: "1.0"
 
-  # Identity (authz.md). The family OIDC issuer is FuzeFront's Authentik.
+  # ===========================================================================
+  # MACHINE-TO-MACHINE identity — NOT user identity.
+  # ===========================================================================
+  # These values authenticate OTHER AGENTS calling this A2A server (caller `repo`
+  # claim, `aud: a2a`). That is a different problem from user sign-in, which is
+  # delegated wholesale to the FuzeFront Security API and names no vendor
+  # (services/orchestrator/fuze_security.py, services/ui-react/src/lib/security/).
+  # Conflating the two would be a security mistake: a machine credential is not a
+  # user session and must never be traded for one.
+  #
+  # This block is the one place FuzeAgent still names an identity product, and it
+  # is DEPLOYMENT CONFIG, not code — agent-templates/a2a/{config,identity}.py are
+  # already provider-neutral (`oidcIssuerUrl` / `oidcDiscoveryUrl` / `callerClaim`).
+  #
+  # WHY IT CANNOT MOVE TO THE SECURITY CONTRACT YET — a genuine contract gap:
+  # the A2A server validates JWTs offline by fetching OIDC discovery + JWKS, and
+  # the FuzeFront Security contract (v0.4.0) exposes NO discovery or JWKS endpoint.
+  # It does publish POST /v1/security/tokens/introspect, which would remove this
+  # coupling entirely — but introspection is a per-request network call AND a
+  # change to the FROZEN values-interface (contract v1.1.0), so it is
+  # contract-designer's + a2a-maintainer's call, not a config edit. Either add a
+  # JWKS/discovery endpoint to the Security contract, or land an additive
+  # `auth.introspectionUrl` the way `oidcDiscoveryUrl` was added in v1.1.0.
+  #
+  # Identity (authz.md). The family OIDC issuer is FuzeFront's.
   # Source: FuzeFront deploy/helm/fuzefront/values-prod.yaml (issuerUrl). Prod token `iss`
   # uses the app.fuzefront.com host (Host-forwarding), not the auth.fuzefront.com admin host.
   auth:
@@ -68,7 +92,7 @@ a2a:
   # is backfilled (FuzeSDLC#54 graph). FuzeAgent first; FuzePlan + the rest follow.
   tenants:
     - tenant: FuzeAgent
-      repo: izzywdev/FuzeAgent
+      repo: FuzeOne/FuzeAgent
       ref: main
       enabled: true
       # OWNER/devops: FuzeAgent's A2A-serving role key from agent-templates/roles/
@@ -80,7 +104,7 @@ a2a:
         apiKeySecretRef: { name: a2a-provider-anthropic, key: api-key }   # SealedSecret
     # FuzeFront — public repo (clones tokenless), default branch master, shared app-layer role.
     - tenant: FuzeFront
-      repo: izzywdev/FuzeFront
+      repo: FuzeOne/FuzeFront
       ref: master
       enabled: true
       entryRole: app-shell-platform
@@ -90,7 +114,7 @@ a2a:
         apiKeySecretRef: { name: a2a-provider-anthropic, key: api-key }   # SealedSecret
     # FuzePlan — PRIVATE (a2a-repos-git token), default branch main, product-manager role.
     - tenant: FuzePlan
-      repo: izzywdev/FuzePlan
+      repo: FuzeOne/FuzePlan
       ref: main
       enabled: true
       entryRole: product-manager
@@ -114,7 +138,7 @@ deploy:
   ingressClassName: traefik
   agentProvider: anthropic
   gitImage: alpine/git:latest
-  # FuzeAgent-first bring-up: the only tenant (izzywdev/FuzeAgent) is a PUBLIC repo, so the
+  # FuzeAgent-first bring-up: the only tenant (FuzeOne/FuzeAgent) is a PUBLIC repo, so the
   # repo-sync init container clones anonymously — no a2a-repos-git SealedSecret needed. Set this
   # to { name: a2a-repos-git, key: token } (+ seal that secret) ONLY when a PRIVATE tenant repo
   # is onboarded. Keeping the hardened operator secret set to exactly 4 (GO-LIVE §2).

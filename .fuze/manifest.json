@@ -7,10 +7,20 @@
       "python": "fuzefront-identity"
     }
   },
-  "repo": "izzywdev/FuzeAgent",
+  "repo": "FuzeOne/FuzeAgent",
   "class": "oss-public",
   "tier": "product",
   "expert": "fuzeagent-expert",
+  "expertMonitors": [
+    "deploy/helm/",
+    "deploy/argocd/",
+    "services/database_service/",
+    "mcp-servers/fuzeagent-server/",
+    "contracts/openapi.yaml",
+    "docker-compose.yml",
+    "agent-templates/roles/",
+    ".fuze/manifest.json"
+  ],
   "baselineRef": "v1",
   "agents": [
     "fuzeagent-expert",
@@ -38,12 +48,12 @@
     "deployOnPush": false
   },
   "a2a": {
-    "enabled": false,
+    "enabled": true,
     "servingRoles": [
       "agent-orchestrator"
     ],
     "entryRole": "agent-orchestrator",
-    "note": "The A2A surface here is REAL, not a scaffold: agent-templates/a2a/ implements card_generator, adapter, authz and identity, and agent-templates/roles/agent-orchestrator/role.json is a fully-described serving role. Left enabled:false only because flipping it requires verifying the card projects schema-valid against the frozen contract \u2014 a2a-maintainer's call, not a manifest edit's."
+    "external": false
   },
   "mcp": {
     "enabled": true,
@@ -55,7 +65,7 @@
       }
     ],
     "entryServer": "fuzeagent",
-    "note": "REAL, not a scaffold \u2014 mcp-servers/fuzeagent-server/ already serves 15+ tools over the hierarchy API. Outstanding: a tools.json declaring `mutates` per tool. Several tools mutate (assign_task, deploy_agent, create_custom_agent, update_task_status, create_organizational_goal, update_goal_progress) and MUST be classified mutates:true; the read tools (list_*, get_*) are mutates:false. Classification is mcp-maintainer's to reconcile."
+    "note": "REAL, not a scaffold — mcp-servers/fuzeagent-server/ serves 27 tools over the hierarchy API. mcp/tools.json provides mutates classification for all 27 tools: 13 mutates:true (assign_task, deploy_agent, create_custom_agent, update_task_status, create_organizational_goal, update_goal_progress, generate_goal_execution_plan, create_goal_conversation, track_goal_progress, create_brain, update_brain, delete_brain, associate_brain) and 14 mutates:false (list_*, get_*, assess_goal_deadline_risk, list_brains, get_brain, get_agent_brains). Surface in sync as of PR #2953."
   },
   "providesTo": [
     "Exec-ceo",
