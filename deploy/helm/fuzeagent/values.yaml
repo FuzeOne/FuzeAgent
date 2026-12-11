@@ -44,6 +44,11 @@ orchestrator:
     fileOps: false
     mcp: true
   runMigrations: true
+  # Tracing: OTLP/HTTP to FuzeInfra's collector, which fans out to Tempo. Never point
+  # at Tempo directly. Set endpoint "" to turn tracing off.
+  otel:
+    endpoint: http://fuzeinfra-otel-collector.fuzeinfra.svc.cluster.local:4318
+    serviceName: fuzeagent-orchestrator
   # Identity + authorization come from the FuzeFront Security API when
   # `securityBaseUrl` is set: the orchestrator resolves callers via
   # GET /v1/security/session and asks POST /v1/security/authz/check for every
