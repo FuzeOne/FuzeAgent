@@ -4,12 +4,11 @@ Comprehensive test coverage for Goals Management API endpoints
 
 import os
 import uuid
-
-import jwt
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from services.orchestrator.goal_conversation_service import (
