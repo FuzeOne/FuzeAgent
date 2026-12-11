@@ -39,8 +39,8 @@ from fastapi.testclient import TestClient
 
 # Set test environment
 os.environ["TESTING"] = "1"
-os.environ["JWT_SECRET"] = (
-    "test-secret-for-issue-6-authz"  # nosec B105 -- test-only signing key
+os.environ["JWT_SECRET"] = (  # nosec B105 -- JWT signing fixture, not a real secret
+    "test-secret-for-issue-6-authz"
 )
 os.environ["JWT_ALGORITHM"] = "HS256"
 os.environ.pop("AUTH_DISABLED", None)

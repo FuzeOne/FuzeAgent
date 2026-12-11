@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 
 # Configure fail-closed JWT verification before resolving the dependency imported
 # by the production app. The auth module may have been loaded by conftest already.
-os.environ["JWT_SECRET"] = (
-    "test-secret-for-issue-6-authz"  # nosec B105 -- test-only signing key
+os.environ["JWT_SECRET"] = (  # nosec B105 -- JWT signing fixture, not a real secret
+    "test-secret-for-issue-6-authz"
 )
 os.environ["JWT_ALGORITHM"] = "HS256"
 os.environ.pop("AUTH_DISABLED", None)
