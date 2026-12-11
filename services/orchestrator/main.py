@@ -45,6 +45,11 @@ except ImportError:
     from app_builds import start_app_builds, stop_app_builds
 
 try:
+    from .telemetry import setup_tracing
+except ImportError:
+    from telemetry import setup_tracing
+
+try:
     from .incident_webhook_router import router as incident_webhook_router
 except ImportError:
     from incident_webhook_router import router as incident_webhook_router
@@ -672,6 +677,9 @@ app = FastAPI(
         },
     ],
 )
+
+# OpenTelemetry: no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set; never raises.
+setup_tracing(app)
 
 app.add_middleware(
     CORSMiddleware,
