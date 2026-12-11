@@ -23,6 +23,7 @@ metadata:
     {{- include "fuzeagent.labels" . | nindent 4 }}
     app.kubernetes.io/component: postgres
 spec:
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit | default 10 }}
   replicas: 1
   strategy:
     type: Recreate  # RWO PVC — never run two pods against the same volume.

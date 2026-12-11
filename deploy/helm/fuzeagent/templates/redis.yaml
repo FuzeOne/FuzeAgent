@@ -23,6 +23,7 @@ metadata:
     {{- include "fuzeagent.labels" . | nindent 4 }}
     app.kubernetes.io/component: redis
 spec:
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit | default 10 }}
   replicas: 1
   strategy:
     type: Recreate
