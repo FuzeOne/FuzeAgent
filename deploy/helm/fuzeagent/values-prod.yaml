@@ -9,7 +9,7 @@
 
 # Private GHCR pull secret (sealed; name must match the SealedSecret exactly).
 imagePullSecrets:
-  - name: ghcr-pull
+  - name: ghcr-pull-fuzeone
 
 imageRegistry:
   secretName: harbor-registry-creds
