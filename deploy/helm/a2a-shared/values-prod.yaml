@@ -137,12 +137,6 @@ deploy:
   externalDomain: prod.fuzefront.com
   ingressClassName: traefik
   agentProvider: anthropic
-  gitImage: alpine/git:latest
-  # FuzeAgent-first bring-up: the only tenant (FuzeOne/FuzeAgent) is a PUBLIC repo, so the
-  # repo-sync init container clones anonymously — no a2a-repos-git SealedSecret needed. Set this
-  # to { name: a2a-repos-git, key: token } (+ seal that secret) ONLY when a PRIVATE tenant repo
-  # is onboarded. Keeping the hardened operator secret set to exactly 4 (GO-LIVE §2).
-  reposGitTokenSecretRef: { name: a2a-repos-git, key: token }          # PRIVATE tenants (FuzeAgent, FuzePlan, …) — sealed gh token
   providerApiKeySecretRef: { name: a2a-provider-anthropic, key: api-key }
   stateConfigMap: a2a-state                                            # Managed-Agents id-state
   # MCP endpoints for the served agents' _base github/handoff tools (FA-13). Until these
