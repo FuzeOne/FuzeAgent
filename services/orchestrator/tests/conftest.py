@@ -32,12 +32,18 @@ if "services" not in sys.modules:
     sys.modules["services"] = _services_ns
 
 import asyncpg
+import jwt
 import pytest
 from faker import Faker
 from fastapi.testclient import TestClient
 
 # Set test environment
 os.environ["TESTING"] = "1"
+os.environ["JWT_SECRET"] = (  # nosec B105 -- JWT signing fixture, not a real secret
+    "test-secret-for-issue-6-authz"
+)
+os.environ["JWT_ALGORITHM"] = "HS256"
+os.environ.pop("AUTH_DISABLED", None)
 os.environ["DATABASE_URL"] = (
     "postgresql://postgres:password@localhost:5434/ai_context_test"
 )
@@ -63,6 +69,11 @@ from migration_manager import MigrationManager
 from rag_manager import RAGManager
 
 fake = Faker()
+_TEST_JWT = jwt.encode(
+    {"sub": "test-suite", "roles": ["admin"]},
+    os.environ["JWT_SECRET"],
+    algorithm="HS256",
+)
 
 
 @pytest.fixture(scope="session")
@@ -94,7 +105,7 @@ def client(request):
     app has started (and seeded) but *before* the test body — and therefore
     before any test-requested setup fixture that depends on ``client`` — runs.
     """
-    with TestClient(app) as c:
+    with TestClient(app, headers={"Authorization": f"Bearer {_TEST_JWT}"}) as c:
         if request.node.get_closest_marker("api") is not None:
             loop = asyncio.new_event_loop()
             try:

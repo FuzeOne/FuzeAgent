@@ -9,6 +9,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+try:
+    from .auth import get_current_user
+except ImportError:
+    from auth import get_current_user
+
 from a2a_protocol import A2AProtocolManager, MessageType, TaskStatus
 from a2a_tenant_registration import router as a2a_tenant_registration_router
 from agent_templates import AgentCategory, template_manager
@@ -112,6 +117,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
+    dependencies=[Depends(get_current_user)],
     title="FuzeAgent Orchestrator",
     description="""
     **FuzeAgent Orchestrator API**
