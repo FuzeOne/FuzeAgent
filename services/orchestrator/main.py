@@ -28,6 +28,11 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+try:
+    from .auth import authenticate_websocket, get_current_user
+except ImportError:
+    from auth import authenticate_websocket, get_current_user
+
 from a2a_tenant_registration import router as a2a_tenant_registration_router
 from hierarchy_endpoints import router as hierarchy_router
 
@@ -596,6 +601,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
+    dependencies=[Depends(get_current_user)],
     title="FuzeAgent Orchestrator API",
     description="""
     ## FuzeAgent AI Team Orchestration Platform
@@ -818,6 +824,9 @@ async def get_openapi_document():
 # WebSocket for real-time updates
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
     try:
         while True:
@@ -835,6 +844,9 @@ async def websocket_endpoint(websocket: WebSocket):
 @app.websocket("/ws/tasks/{task_id}")
 async def task_websocket_endpoint(websocket: WebSocket, task_id: str):
     """WebSocket endpoint for real-time task execution updates"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
     try:
         while True:
@@ -873,6 +885,9 @@ async def task_websocket_endpoint(websocket: WebSocket, task_id: str):
 @app.websocket("/ws/tasks/{task_id}/conversation")
 async def conversation_websocket_endpoint(websocket: WebSocket, task_id: str):
     """WebSocket endpoint for real-time Claude SDK conversation streaming"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
     try:
         # Get execution context
@@ -945,6 +960,9 @@ async def conversation_websocket_endpoint(websocket: WebSocket, task_id: str):
 @app.websocket("/ws/tasks/{task_id}/file-operations")
 async def file_operations_websocket_endpoint(websocket: WebSocket, task_id: str):
     """WebSocket endpoint for real-time file operations updates"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
     try:
         # Get execution context
@@ -2305,6 +2323,9 @@ async def get_active_coordinations():
 @app.websocket("/ws/coordination/{session_id}")
 async def coordination_websocket_endpoint(websocket: WebSocket, session_id: str):
     """WebSocket endpoint for real-time coordination updates"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
     try:
         coordinator = getattr(
@@ -2379,6 +2400,9 @@ async def agent_relay_endpoint(websocket: WebSocket, agent_id: str):
       {"role": "agent"}      -> agent pod streaming output
       {"role": "subscriber"} -> human dashboard watcher (default)
     """
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
     role = None
     try:
@@ -5319,6 +5343,9 @@ async def execute_container_command(
 @app.websocket("/agents/{agent_id}/container/logs/stream")
 async def stream_agent_container_logs(websocket: WebSocket, agent_id: str):
     """Stream container logs in real-time via WebSocket"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     await websocket.accept()
 
     try:
@@ -5523,6 +5550,9 @@ async def websocket_real_time_updates(
     subscriptions: Optional[str] = None,
 ):
     """Main WebSocket endpoint for real-time updates"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     import uuid
 
     connection_id = str(uuid.uuid4())
@@ -5593,6 +5623,9 @@ async def websocket_real_time_updates(
 @app.websocket("/ws/agent/{agent_id}/updates")
 async def websocket_agent_updates(websocket: WebSocket, agent_id: str):
     """WebSocket endpoint for specific agent updates"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     import uuid
 
     connection_id = f"agent-{agent_id}-{uuid.uuid4()}"
@@ -5633,6 +5666,9 @@ async def websocket_agent_conversation(
     websocket: WebSocket, agent_id: str, conversation_id: str
 ):
     """WebSocket endpoint for real-time agent conversation"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     import uuid
 
     connection_id = f"conversation-{conversation_id}-{uuid.uuid4()}"
@@ -5756,6 +5792,9 @@ async def websocket_agent_conversation(
 @app.websocket("/ws/organization/{organization_id}/updates")
 async def websocket_organization_updates(websocket: WebSocket, organization_id: str):
     """WebSocket endpoint for organization-wide updates"""
+    user = await authenticate_websocket(websocket)
+    if user is None:
+        return
     import uuid
 
     connection_id = f"org-{organization_id}-{uuid.uuid4()}"
