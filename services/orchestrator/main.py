@@ -46,9 +46,19 @@ except ImportError:
     from app_builds import start_app_builds, stop_app_builds
 
 try:
+    from .telemetry import setup_tracing
+except ImportError:
+    from telemetry import setup_tracing
+
+try:
     from .incident_webhook_router import router as incident_webhook_router
 except ImportError:
     from incident_webhook_router import router as incident_webhook_router
+
+try:
+    from .incident_session_router import router as incident_session_router
+except ImportError:
+    from incident_session_router import router as incident_session_router
 
 try:
     from .agent_lifecycle_router import router as agent_lifecycle_router
@@ -669,6 +679,9 @@ app = FastAPI(
     ],
 )
 
+# OpenTelemetry: no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set; never raises.
+setup_tracing(app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -693,6 +706,8 @@ app.include_router(brain_router)
 app.include_router(app_builds_router)
 # Automated incident remediation & Alertmanager webhook router with Loki consensus
 app.include_router(incident_webhook_router)
+# Alert -> responder session (FuzeInfra alert-session-dispatcher; workload-token auth, off by default)
+app.include_router(incident_session_router)
 # Agent Lifecycle REST API & Streaming Session Management (A-F)
 app.include_router(agent_lifecycle_router)
 
