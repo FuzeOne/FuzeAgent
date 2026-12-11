@@ -1,0 +1,27 @@
+// FuzeAgent Studio 3.0 — Unified Application Modules & Flows
+export { OrgChartFlowCanvas } from './OrgChartFlowCanvas';
+export type { OrgChartFlowCanvasProps } from './OrgChartFlowCanvas';
+
+export { AgentsGridView } from './AgentsGridView';
+export type { AgentsGridViewProps } from './AgentsGridView';
+
+export { TemplatesAndImagesGrid } from './TemplatesAndImagesGrid';
+export type { TemplatesAndImagesGridProps } from './TemplatesAndImagesGrid';
+
+export { OrchestratorChatStudio } from './OrchestratorChatStudio';
+export type { OrchestratorChatStudioProps } from './OrchestratorChatStudio';
+
+export { AgentEnvSetupStudio } from './AgentEnvSetupStudio';
+export type { AgentEnvSetupStudioProps } from './AgentEnvSetupStudio';
+
+export { CommandPalette } from './CommandPalette';
+export type { CommandPaletteProps } from './CommandPalette';
+
+// Approved UX Flows 06, 08, 09, 10
+export { MultiAgentTaskOrchestration } from './MultiAgentTaskOrchestration';
+export { MultimodalS3Uploader } from './MultimodalS3Uploader';
+export { MultiTierContextPipeline } from './MultiTierContextPipeline';
+export { AgentPersonaAvatarStudio } from './AgentPersonaAvatarStudio';
+
+// Unified Studio Data Types & Helpers
+export * from './studioTypes';

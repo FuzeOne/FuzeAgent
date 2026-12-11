@@ -10,7 +10,7 @@ spec:
   # a project granting the namespace. Auto-discovered by app-of-apps (recurse).
   project: fuzeagent
   source:
-    repoURL: https://github.com/izzywdev/FuzeAgent.git
+    repoURL: https://github.com/FuzeOne/FuzeAgent.git
     targetRevision: main
     path: deploy/helm/a2a-shared
     helm:

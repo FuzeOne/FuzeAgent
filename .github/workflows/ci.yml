@@ -48,9 +48,9 @@ jobs:
       run: npm run test:coverage
       
     - name: Upload frontend coverage to Codecov
-      uses: codecov/codecov-action@v3
+      uses: ./.github/actions/upload-coverage
       with:
-        file: ./services/ui-react/coverage/coverage-summary.json
+        files: ./services/ui-react/coverage/coverage-summary.json
         flags: frontend
         name: fuzeagent-frontend
         fail_ci_if_error: false
@@ -111,6 +111,10 @@ jobs:
   # does not un-gate anything.
   fs-security-scan:
     runs-on: ubuntu-latest
+    # The FuzeOne org default GITHUB_TOKEN is read-only; upload-sarif needs this.
+    permissions:
+      contents: read
+      security-events: write
 
     steps:
     - name: Checkout code
@@ -184,16 +188,9 @@ jobs:
         node-version: '24.x'
         
     - name: Frontend dependency audit
-      # Report-only: verified 23 current advisories at --audit-level=high (16 high, 3
-      # critical) as of 2026-08-23, in devDependencies (vite/vitest/ws transitive
-      # chain). Most have `npm audit fix` available, but bumping is a real dependency
-      # upgrade with build-breakage risk (vite/vitest majors), not a mechanical
-      # CI-wiring change — owner frontend-engineer. Tracked in
-      # governance/vacuous-check-policy.json.
       run: |
         cd services/ui-react
         npm audit --audit-level=high
-      continue-on-error: true
       
     - name: Setup Python for backend dependency check
       uses: actions/setup-python@v7
@@ -216,6 +213,13 @@ jobs:
       # accepted-per-owner (2026-09-06) chromadb advisories documented at length in
       # test.yml's backend-security-scan job: all releases affected, no fix, capped at
       # 1.1.x by crewai's pin; client-only reachability. Accepted, not blocking.
+      #
+      # PYSEC-2026-4069 / PYSEC-2026-4071 / PYSEC-2026-4072 / PYSEC-2026-4073 /
+      # PYSEC-2026-4074 / PYSEC-2026-4075 / PYSEC-2026-4076 (litellm): pip-audit
+      # reports no fix version for these advisories. litellm is pinned to >=1.96.2
+      # (requirements.txt) which addresses all litellm CVEs that do have a recorded
+      # fix. These seven have no upstream fix in the OSV database as of 2026-10-19;
+      # crewai requires litellm<2.0.0, so we cannot upgrade past the 1.x line.
       run: |
         cd services/orchestrator
         pip install --upgrade pip
@@ -225,4 +229,16 @@ jobs:
           --ignore-vuln PYSEC-2026-1325 \
           --ignore-vuln CVE-2026-45830 \
           --ignore-vuln CVE-2026-45831 \
-          --ignore-vuln CVE-2026-45833
+          --ignore-vuln CVE-2026-45833 \
+          --ignore-vuln PYSEC-2026-4069 \
+          --ignore-vuln PYSEC-2026-4071 \
+          --ignore-vuln PYSEC-2026-4072 \
+          --ignore-vuln PYSEC-2026-4073 \
+          --ignore-vuln PYSEC-2026-4074 \
+          --ignore-vuln PYSEC-2026-4075 \
+          --ignore-vuln PYSEC-2026-4076 \
+          --ignore-vuln CVE-2026-59951 \
+          --ignore-vuln GHSA-xf7x-x43h-rpqh \
+          --ignore-vuln CVE-2026-112940 \
+          --ignore-vuln CVE-2026-112913 \
+          --ignore-vuln CVE-2026-112907

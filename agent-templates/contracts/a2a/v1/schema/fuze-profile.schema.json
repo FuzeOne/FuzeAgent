@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/izzywdev/FuzeAgent/agent-templates/contracts/a2a/v1/schema/fuze-profile.schema.json",
+  "$id": "https://github.com/FuzeOne/FuzeAgent/agent-templates/contracts/a2a/v1/schema/fuze-profile.schema.json",
   "title": "Fuze A2A profile (v1) — constraints layered on the open A2A AgentCard",
   "description": "A card MUST validate against BOTH agent-card.schema.json and this profile. The profile narrows the open standard to the subset the Fuze family freezes for v1. Narrowing only — it never contradicts A2A, so a Fuze card remains consumable by any conformant third-party A2A client.",
   "allOf": [

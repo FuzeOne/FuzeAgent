@@ -10,7 +10,7 @@ spec:
   # secrets.
   project: fuzeagent
   source:
-    repoURL: https://github.com/izzywdev/FuzeAgent.git
+    repoURL: https://github.com/FuzeOne/FuzeAgent.git
     targetRevision: main
     path: deploy/contabo/sealed
   destination:

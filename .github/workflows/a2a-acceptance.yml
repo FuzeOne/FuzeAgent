@@ -64,7 +64,7 @@ jobs:
       - name: Stage the FuzePlan tenant projection (repo checkout the resolver reads)
         run: |
           mkdir -p "$RUNNER_TEMP/repos"
-          # LocalRepoResolver reads <A2A_REPOS_DIR>/<repo-name>; repo izzywdev/FuzePlan
+          # LocalRepoResolver reads <A2A_REPOS_DIR>/<repo-name>; repo FuzeOne/FuzePlan
           # -> FuzePlan. The projection inputs (.fuze/manifest.json + roles) are the
           # canonical FuzePlan fixture (providesTo allowlist + product-manager skill).
           cp -r agent-templates/a2a/tests/fixtures/fuzeplan "$RUNNER_TEMP/repos/FuzePlan"

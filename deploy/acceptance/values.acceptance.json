@@ -11,7 +11,7 @@
     "tenants": [
       {
         "tenant": "FuzePlan",
-        "repo": "izzywdev/FuzePlan",
+        "repo": "FuzeOne/FuzePlan",
         "enabled": true,
         "ref": "main",
         "entryRole": "product-manager",

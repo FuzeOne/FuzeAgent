@@ -1,17 +1,26 @@
-# fuze:managed template=gate-workflow-drift.yml baseline=v1 digest=sha256:85362f869dc924f4d4e842f8399a708dcdb8b3cd51be2b048d369e30f8664925
+# fuze:managed template=gate-workflow-drift.yml baseline=v1 digest=sha256:d458010fbd4d6d1e30fc720e8c950a64668ef7502916d6d6f93dcbf4560992fb
 name: gate-workflow-drift
 
 # REQUIRED-check ratchet on `fuze:managed` workflow-file drift (governance/file-ownership.md).
 #
-# governance-sync.yml already DETECTS this (scripts/governance_sync.py's `workflows` bucket)
-# but only ever WARNS: the default GITHUB_TOKEN cannot push `.github/workflows/**` at all, and
-# the workflows-scoped fuze-agent App token that would let it self-heal has never been granted
-# the Workflows permission (governance/file-ownership.md) — so an unconditional hard-fail here
-# would redden every onboarded repo on the very next canonical release, for a condition this
-# job cannot fix itself. Instead it fails only once a marked file's drift has survived
-# `governance/workflow-drift-policy.json`'s `max_versions_behind` baseline releases without
-# being caught by a human bootstrap re-run or the nightly sweep — see that policy file and
-# `governance/workflow-template-containment.md` for the full ramp rationale.
+# governance-sync.yml DETECTS this and -- since the workflows-scoped fuze-agent App token was
+# wired into it -- also RECONCILES the files that still carry their `fuze:managed` marker.
+#
+# So this gate does not exist because nothing can fix the drift. It exists because the
+# reconciler deliberately does NOT touch three categories: files carrying no marker, files
+# whose marker was removed on purpose (`detached` -- the supported way to fork a managed
+# workflow), and files absent from the repo entirely (installing those is sdlc-bootstrap's
+# job, not a per-PR reconciler's). Drift there is real, invisible to the reconciler by
+# design, and needs a human. The ramp below gives it a bounded grace window before it blocks.
+#
+# HISTORICAL NOTE, because this comment asserted the opposite for months and misled readers
+# (including into briefing others with the false constraint): the default GITHUB_TOKEN
+# genuinely cannot push `.github/workflows/**` under GitHub's `workflows` OAuth scope, and
+# for a long time the App had not been granted the Workflows permission -- so the reconciler
+# really was detect-only. Both halves are resolved now. If you are reading this while asking
+# "why can't the bot fix its own drift", the answer for a MARKED file is that it now can, and
+# a repo where it still does not is one where the scoped token mint FAILED. Check
+# governance-sync's own run log: it emits a notice naming which branch it took.
 #
 # NEVER blocks on: a repo with no `.fuze/manifest.json` yet (not onboarded), a repo with no
 # `fuze:managed` marker anywhere yet (the re-stamp fan-out has not reached it), `detached`
@@ -23,6 +32,20 @@ name: gate-workflow-drift
 # (governance/required-checks.json) — a required check that is path-filtered can produce zero
 # check runs on a PR that misses the filter and block that PR forever
 # (gate-policy-integrity.yml documents the exact incident this avoids repeating).
+#
+# RUNNER: routed through the same hosted-default `pick-runner` budget-fallback chooser as
+# harden-gate.yml / fuze-code-review.yml, for the reason those two document at length
+# (governance/required-checks.json `no_self_hosted_required`). The plain `runs-on: ubuntu-latest`
+# this job used to carry LOOKS hosted-only in this file, but scripts/bootstrap/lib/render.py
+# rewrites every literal `ubuntu-latest` job to the consuming repo's declared `ci.runner` —
+# so on a per-product repo (fuzecall, fuzeplan, ...) this job actually ran HARDCODED
+# self-hosted on that repo's own pool, which is exactly the pattern this policy's own
+# invariant forbids for a required context: no hosted default, so it queues forever with no
+# error if that pool is ever down. The chooser expression form
+# (`${{ needs.pick-runner.outputs.runner }}`) is immune to that rewrite (render.py's scalar
+# substitution only matches a literal `ubuntu-latest` string), which is the same reason
+# fuze-code-review.yml's two jobs are left untouched by the installer — see that file's own
+# RUNNER comment.
 
 on:
   pull_request:
@@ -37,8 +60,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Same chooser as fuze-code-review.yml (.github/actions/pick-runner) — see that file for the full
+  # rationale. Not itself a required status context; only gate-workflow-drift below is.
+  pick-runner:
+    runs-on: ${{ vars.HARDEN_GATE_RUNNER || vars.CI_RUNNER_LABELS || 'ubuntu-latest' }}
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      # The chooser logic lives in ONE place, .github/actions/pick-runner
+      # (governance/ci-runners.md). A local `uses:` resolves against the workspace, so
+      # check out just that directory first.
+      - name: Checkout pick-runner action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: .github/actions/pick-runner
+          persist-credentials: false
+      - id: pick
+        uses: ./.github/actions/pick-runner
+        with:
+          force-runner: ${{ vars.HARDEN_GATE_RUNNER }}
+          pool: ${{ vars.CI_RUNNER_POOL }}
+          is-private: ${{ github.event.repository.private }}
+          owner: ${{ github.repository_owner }}
+          # fuze:secret-sourcing CI_BUDGET_TOKEN=fleet — OPTIONAL org-wide Actions-billing read token; the chooser degrades to the self-hosted pool by name when unset (no repo needs to provision it)
+          budget-token: ${{ secrets.CI_BUDGET_TOKEN }}
+
   gate-workflow-drift:
-    runs-on: ubuntu-latest
+    needs: [pick-runner]
+    runs-on: ${{ needs.pick-runner.outputs.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -62,42 +111,71 @@ jobs:
           BR=$(python3 -c "import json;print(json.load(open('.fuze/manifest.json')).get('baselineRef','main'))")
           echo "ref=${BR:-main}" >> "$GITHUB_OUTPUT"
 
+      - name: Select FuzeSDLC read credential
+        id: read_auth
+        if: steps.guard.outputs.ok == 'true'
+        env:
+          APP_ID: ${{ secrets.FUZESDLC_READ_APP_ID }}
+          APP_KEY: ${{ secrets.FUZESDLC_READ_APP_PRIVATE_KEY }}
+          DEPLOY_KEY: ${{ secrets.FUZESDLC_DEPLOY_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "mode=app" >> "$GITHUB_OUTPUT"
+          elif [ -n "$APP_ID" ] || [ -n "$APP_KEY" ]; then
+            echo "::error title=gate-workflow-drift::FuzeSDLC read App credentials are incomplete."
+            exit 1
+          elif [ -n "$DEPLOY_KEY" ]; then
+            echo "mode=ssh" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=gate-workflow-drift::No FuzeSDLC read credential; skipping."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint FuzeSDLC read token
+        id: sdlc_read_token
+        if: steps.read_auth.outputs.mode == 'app'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.FUZESDLC_READ_APP_ID }}
+          private-key: ${{ secrets.FUZESDLC_READ_APP_PRIVATE_KEY }}
+          owner: FuzeOne
+          repositories: FuzeSDLC
+          permission-contents: read
+
       # FULL history (fetch-depth: 0), not the shallow default — the version-count ramp in
       # scripts/gate_workflow_drift.py walks `workflow-templates/<template>`'s own commit
       # history and `governance/baseline-version.txt`'s release history to compute how many
       # releases a drifted file is behind. A shallow clone here would make every drift look
       # like "unknown provenance" (advisory-only, by design — see the script's docstring),
       # silently disabling the ratchet rather than failing loudly.
-      - name: Fetch FuzeSDLC canonical (read-only key, full history)
-        if: steps.guard.outputs.ok == 'true'
+      - name: Fetch FuzeSDLC canonical (read-only App, full history)
+        if: steps.read_auth.outputs.mode == 'app'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          repository: izzywdev/FuzeSDLC
+          repository: FuzeOne/FuzeSDLC
+          ref: ${{ steps.ref.outputs.ref }}
+          token: ${{ steps.sdlc_read_token.outputs.token }}
+          persist-credentials: false
+          fetch-depth: 0
+          path: .fuzesdlc-canonical
+
+      - name: Fetch FuzeSDLC canonical (read-only deploy key, full history)
+        if: steps.read_auth.outputs.mode == 'ssh'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: FuzeOne/FuzeSDLC
           ref: ${{ steps.ref.outputs.ref }}
           ssh-key: ${{ secrets.FUZESDLC_DEPLOY_KEY }}
           fetch-depth: 0
           path: .fuzesdlc-canonical
 
-      - name: No deploy key — cannot check, skip rather than fail
-        if: steps.guard.outputs.ok == 'true'
-        id: keyguard
-        env:
-          KEY: ${{ secrets.FUZESDLC_DEPLOY_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::notice title=gate-workflow-drift::FUZESDLC_DEPLOY_KEY not set — cannot fetch the canonical; skipping (set the read-only key to enable)."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
-        if: steps.guard.outputs.ok == 'true' && steps.keyguard.outputs.ok == 'true'
+        if: steps.guard.outputs.ok == 'true' && steps.read_auth.outputs.mode != 'skip'
         with:
           python-version: "3.12"
 
       - name: Evaluate drift
-        if: steps.guard.outputs.ok == 'true' && steps.keyguard.outputs.ok == 'true'
+        if: steps.guard.outputs.ok == 'true' && steps.read_auth.outputs.mode != 'skip'
         run: |
           python3 .fuzesdlc-canonical/scripts/gate_workflow_drift.py \
             --canonical .fuzesdlc-canonical --repo . \

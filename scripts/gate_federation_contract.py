@@ -99,7 +99,7 @@ MF_TYPES = {"module-federation", "module_federation", "mf-remote", "mf_remote"}
 
 SKIP_DIRS = {
     "node_modules", ".git", "dist", "build", "out", ".next", "coverage",
-    "__pycache__", ".venv", "venv", "vendor", ".turbo", ".cache",
+    "__pycache__", ".venv", "venv", "vendor", ".turbo", ".cache", ".claude",
 }
 
 DEFAULT_DOCROOT = "/usr/share/nginx/html"
@@ -1284,7 +1284,7 @@ def load_policy(root: str, explicit: str = ""):
 
 
 def repo_key(root: str, explicit: str = "") -> str:
-    """Short repo name, lowercased -- `izzywdev/FuzeService` -> `fuzeservice`."""
+    """Short repo name, lowercased -- `FuzeOne/FuzeService` -> `fuzeservice`."""
     name = explicit or os.environ.get("GITHUB_REPOSITORY", "")
     if not name:
         try:
