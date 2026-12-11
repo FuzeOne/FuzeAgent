@@ -44,6 +44,11 @@ spec:
               value: /app/contracts/openapi.yaml
             - name: RUN_MIGRATIONS
               value: {{ .Values.orchestrator.runMigrations | quote }}
+            # OTLP/HTTP traces -> FuzeInfra otel-collector (telemetry.py). Empty endpoint = off.
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.orchestrator.otel.endpoint | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ .Values.orchestrator.otel.serviceName | quote }}
             - name: ENABLE_AUTONOMOUS_EXECUTION
               value: {{ .Values.orchestrator.execution.autonomous | quote }}
             - name: ENABLE_MULTI_AGENT_COORDINATION
