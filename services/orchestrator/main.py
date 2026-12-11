@@ -29,6 +29,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from a2a_tenant_registration import router as a2a_tenant_registration_router
+
 try:
     from .rum_ingest import router as rum_router
 except ImportError:
