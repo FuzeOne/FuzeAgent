@@ -7,6 +7,7 @@ metadata:
     {{- include "fuzeagent.labels" . | nindent 4 }}
     app.kubernetes.io/component: hierarchy-api
 spec:
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit | default 10 }}
   replicas: {{ .Values.hierarchyApi.replicas }}
   selector:
     matchLabels:

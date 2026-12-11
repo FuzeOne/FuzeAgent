@@ -33,6 +33,7 @@ metadata:
     app.kubernetes.io/name: fuzeagent
     app.kubernetes.io/component: mcp-gateway
 spec:
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit | default 10 }}
   replicas: {{ .Values.mcp.replicaCount }}
   selector:
     matchLabels:

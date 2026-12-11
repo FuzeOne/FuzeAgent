@@ -13,6 +13,9 @@ serviceAccount:
 # and the orchestrator entrypoint's host waits resolve inside the namespace.
 # =============================================================================
 
+# Bound retained ReplicaSets across all Deployments.
+revisionHistoryLimit: 10
+
 global:
   imagePullPolicy: IfNotPresent
 
