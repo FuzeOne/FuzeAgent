@@ -111,6 +111,10 @@ jobs:
   # does not un-gate anything.
   fs-security-scan:
     runs-on: ubuntu-latest
+    # The FuzeOne org default GITHUB_TOKEN is read-only; upload-sarif needs this.
+    permissions:
+      contents: read
+      security-events: write
 
     steps:
     - name: Checkout code
