@@ -18,7 +18,7 @@ import auth as auth_module
 
 importlib.reload(auth_module)
 
-from main import app  # noqa: E402
+from services.orchestrator.main import app  # noqa: E402
 
 
 @pytest.fixture

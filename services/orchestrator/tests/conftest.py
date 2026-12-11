@@ -67,7 +67,11 @@ from migration_manager import MigrationManager
 from rag_manager import RAGManager
 
 fake = Faker()
-_TEST_JWT = jwt.encode({"sub": "test-suite", "roles": ["admin"]}, os.environ["JWT_SECRET"], algorithm="HS256")
+_TEST_JWT = jwt.encode(
+    {"sub": "test-suite", "roles": ["admin"]},
+    os.environ["JWT_SECRET"],
+    algorithm="HS256",
+)
 
 
 @pytest.fixture(scope="session")
