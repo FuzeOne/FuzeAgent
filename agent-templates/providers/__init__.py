@@ -14,7 +14,7 @@ from providers.base import AgentProvider  # re-export for adapters/type hints
 
 __all__ = ["PROVIDERS", "AgentProvider", "get_provider"]
 
-PROVIDERS = ("anthropic", "openai", "hermes")
+PROVIDERS = ("anthropic", "openai", "hermes", "echo")
 
 
 def get_provider(name=None):
@@ -28,5 +28,10 @@ def get_provider(name=None):
     if name == "hermes":
         from providers.hermes.adapter import HermesProvider
         return HermesProvider()
+    if name == "echo":
+        if os.environ.get("A2A_ACCEPTANCE_MODE") != "1":
+            raise ValueError("echo provider is restricted to A2A acceptance runs")
+        from providers.echo.adapter import EchoProvider
+        return EchoProvider()
     raise ValueError(f"unknown provider '{name}' — known: {', '.join(PROVIDERS)}. "
                      f"See agent-templates/providers/<name>/adapter.py to add one.")

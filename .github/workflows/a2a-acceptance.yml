@@ -101,6 +101,7 @@ jobs:
           A2A_VALUES_FILE: ${{ github.workspace }}/deploy/acceptance/values.acceptance.json
           A2A_REPOS_DIR: ${{ runner.temp }}/repos
           AGENT_PROVIDER: echo
+          A2A_ACCEPTANCE_MODE: "1"
           HOST: 0.0.0.0
         run: |
           nohup python -m a2a.runtime > "$RUNNER_TEMP/a2a.log" 2>&1 &

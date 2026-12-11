@@ -29,6 +29,7 @@ The approver contract and the `{status: idle|blocked|error, pending}` shape are 
 | `anthropic` | ✅ reference | Claude Managed Agents (`/v1/agents`, `/v1/environments`, `/v1/sessions`, vaults, memory) — wraps `sync/common.py` + `sync/driver.py` + `sync/role_loader.py`. |
 | `openai` | 🧩 stub | Assistants / Responses + Agents SDK — see `openai/adapter.py` docstring for the mapping. |
 | `hermes` | 🧩 stub | Hermes models on an OpenAI-compatible / custom tool-calling runtime — see `hermes/adapter.py`. |
+| `echo` | 🧪 acceptance-only | Deterministic A2A gate provider; must be explicitly enabled with `A2A_ACCEPTANCE_MODE=1`, never use in production. |
 
 ## Add a provider
 
