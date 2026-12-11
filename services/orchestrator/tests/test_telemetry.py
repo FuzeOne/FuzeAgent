@@ -21,4 +21,4 @@ def test_on_with_endpoint(monkeypatch):
     monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
     app = FastAPI()
     assert telemetry.setup_tracing(app) is True
-    assert getattr(app, "_is_instrumented_by_opentelemetry", False) is True
+    assert any(m.cls.__name__ == "TelemetryASGIMiddleware" for m in app.user_middleware)

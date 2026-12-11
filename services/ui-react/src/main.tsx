@@ -23,6 +23,7 @@ if (import.meta.env.VITE_TELEMETRY_ENABLED !== 'false') {
     serviceName: 'fuzeagent-ui',
     release: import.meta.env.VITE_APP_RELEASE || import.meta.env.MODE,
     sampleRate: Number(import.meta.env.VITE_RUM_SAMPLE_RATE ?? 1),
+    endpoint: `${import.meta.env.BASE_URL}api/v1/rum`,
   })
 }
 

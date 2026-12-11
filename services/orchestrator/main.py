@@ -29,6 +29,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from a2a_tenant_registration import router as a2a_tenant_registration_router
+
+try:
+    from .rum_ingest import router as rum_router
+except ImportError:
+    from rum_ingest import router as rum_router
 from hierarchy_endpoints import router as hierarchy_router
 
 try:
@@ -713,6 +718,7 @@ app.include_router(agent_lifecycle_router)
 
 # A2A runtime tenant registration (izzywdev/FuzeAgent#203 slice 2)
 app.include_router(a2a_tenant_registration_router)
+app.include_router(rum_router)
 
 
 # Health check endpoint

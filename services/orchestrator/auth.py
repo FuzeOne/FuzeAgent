@@ -137,6 +137,7 @@ PUBLIC_PATHS: Set[str] = {
     "/docs",
     "/redoc",
     "/openapi.json",
+    "/api/v1/rum",
     "/docs/oauth2-redirect",
     "/favicon.ico",
 }
