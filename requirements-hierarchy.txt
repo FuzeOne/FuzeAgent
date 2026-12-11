@@ -3,3 +3,6 @@ uvicorn[standard]==0.24.0
 asyncpg==0.29.0
 httpx==0.25.2
 pydantic==2.5.0
+
+# Family-shared, immutable source revision until the telemetry wheel is released.
+fuzefront-telemetry[fastapi] @ git+https://github.com/FuzeOne/FuzeFront.git@991a0cca62a2c5ac13b1fde79a82335d7e236e2e#subdirectory=packages/telemetry-py

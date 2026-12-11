@@ -348,3 +348,13 @@ docker run -d \
 ```
 
 This allows you to modify the SQL files and restart the container to test changes without rebuilding the image.
+
+## Telemetry boundary
+
+This image is PostgreSQL plus SQL initialization scripts; it does not run a Python
+service process, so the FuzeFront Python telemetry package is not installed in this
+container. Database telemetry remains owned by the platform's PostgreSQL exporter.
+
+The legacy `services/ui` CRA app is retained for local development only. Production
+release builds and the FuzeAgent Helm chart ship `services/ui-react`; browser telemetry
+is wired there and uses its deployed base path to reach the same-origin API proxy.

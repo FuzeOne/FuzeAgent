@@ -35,6 +35,10 @@ spec:
               value: "http://hierarchy-api:{{ .Values.hierarchyApi.port }}"
             - name: PYTHONUNBUFFERED
               value: "1"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.orchestrator.otel.endpoint | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: "fuzeagent-mcp-server"
             - name: FUZEFRONT_SECURITY_SERVICE_TOKEN
               valueFrom:
                 secretKeyRef:

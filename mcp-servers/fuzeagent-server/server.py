@@ -7,29 +7,30 @@ as tools for integration with Claude Desktop and other MCP clients.
 """
 
 import asyncio
-import os
 import json
-import logging
+import os
+import sys
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urljoin
 
 import httpx
+from fuzefront_telemetry import StructuredLogger, init_telemetry, with_trace_context
 from mcp.server import Server
-from mcp.server.stdio import stdio_server
 from mcp.server.sse import SseServerTransport
+from mcp.server.stdio import stdio_server
 from mcp.types import (
-    Tool,
-    TextContent,
     CallToolRequest,
     CallToolResult,
     ListToolsRequest,
+    TextContent,
+    Tool,
 )
+from opentelemetry import propagate, trace
+from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, Field
-import structlog
 
 # Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = structlog.get_logger()
+logger = StructuredLogger(stream=sys.stderr)
 
 
 class FuzeAgentClient:
@@ -38,54 +39,64 @@ class FuzeAgentClient:
     def __init__(self, base_url: str):
         self.base_url = base_url.rstrip("/")
         headers = {}
-        token = os.getenv("FUZEAGENT_API_TOKEN") or os.getenv("FUZEFRONT_SECURITY_SERVICE_TOKEN")
+        token = os.getenv("FUZEAGENT_API_TOKEN") or os.getenv(
+            "FUZEFRONT_SECURITY_SERVICE_TOKEN"
+        )
         if token:
             headers["Authorization"] = f"Bearer {token}"
         self.client = httpx.AsyncClient(timeout=30.0, headers=headers)
 
-    async def get(self, endpoint: str, params: Optional[Dict] = None) -> Dict[str, Any]:
-        """Make GET request to FuzeAgent API"""
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        params: Optional[Dict] = None,
+        data: Optional[Dict[str, Any]] = None,
+        failure_verb: str,
+    ) -> Dict[str, Any]:
         url = urljoin(self.base_url, endpoint)
-        try:
-            response = await self.client.get(url, params=params or {})
-            response.raise_for_status()
-            return response.json()
-        except httpx.HTTPError as e:
-            logger.error("API request failed", url=url, error=str(e))
-            raise RuntimeError(f"Failed to fetch data from {url}: {e}")
+        headers: Dict[str, str] = {}
+        propagate.inject(headers)
+        tracer = trace.get_tracer("fuzeagent-mcp-server")
+        with tracer.start_as_current_span(f"FuzeAgent API {method}") as span:
+            try:
+                response = await self.client.request(
+                    method,
+                    url,
+                    params=params or {},
+                    json=data,
+                    headers=headers,
+                )
+                response.raise_for_status()
+                return response.json()
+            except httpx.HTTPError as exc:
+                span.record_exception(exc)
+                span.set_status(Status(StatusCode.ERROR, str(exc)))
+                request_logger = with_trace_context(logger)
+                request_logger.error(
+                    {"method": method, "url": url, "error": str(exc)},
+                    "FuzeAgent API request failed",
+                )
+                raise RuntimeError(
+                    f"Failed to {failure_verb} data from {url}: {exc}"
+                ) from exc
+
+    async def get(self, endpoint: str, params: Optional[Dict] = None) -> Dict[str, Any]:
+        """Make a traced GET request to FuzeAgent API."""
+        return await self._request("GET", endpoint, params=params, failure_verb="fetch")
 
     async def post(self, endpoint: str, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Make POST request to FuzeAgent API"""
-        url = urljoin(self.base_url, endpoint)
-        try:
-            response = await self.client.post(url, json=data)
-            response.raise_for_status()
-            return response.json()
-        except httpx.HTTPError as e:
-            logger.error("API request failed", url=url, error=str(e))
-            raise RuntimeError(f"Failed to post data to {url}: {e}")
+        """Make a traced POST request to FuzeAgent API."""
+        return await self._request("POST", endpoint, data=data, failure_verb="post")
 
     async def put(self, endpoint: str, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Make PUT request to FuzeAgent API"""
-        url = urljoin(self.base_url, endpoint)
-        try:
-            response = await self.client.put(url, json=data)
-            response.raise_for_status()
-            return response.json()
-        except httpx.HTTPError as e:
-            logger.error("API request failed", url=url, error=str(e))
-            raise RuntimeError(f"Failed to put data to {url}: {e}")
+        """Make a traced PUT request to FuzeAgent API."""
+        return await self._request("PUT", endpoint, data=data, failure_verb="put")
 
     async def delete(self, endpoint: str) -> Dict[str, Any]:
-        """Make DELETE request to FuzeAgent API"""
-        url = urljoin(self.base_url, endpoint)
-        try:
-            response = await self.client.delete(url)
-            response.raise_for_status()
-            return response.json()
-        except httpx.HTTPError as e:
-            logger.error("API request failed", url=url, error=str(e))
-            raise RuntimeError(f"Failed to delete data at {url}: {e}")
+        """Make a traced DELETE request to FuzeAgent API."""
+        return await self._request("DELETE", endpoint, failure_verb="delete")
 
     async def close(self):
         """Close the HTTP client"""
@@ -976,7 +987,7 @@ class FuzeAgentMCPServer:
                         content=[TextContent(type="text", text=f"Unknown tool: {name}")]
                     )
             except Exception as e:
-                logger.exception("Tool call failed", tool=name, error=str(e))
+                logger.error({"tool": name, "error": str(e)}, "Tool call failed")
                 return CallToolResult(
                     content=[
                         TextContent(
@@ -2302,7 +2313,9 @@ class FuzeAgentMCPServer:
             response += f"- **Name**: {res.get('name')}\n"
             response += f"- **Scope**: `{res.get('scope')}`\n"
             if res.get("functional_domain"):
-                response += f"- **Functional Domain**: `{res.get('functional_domain')}`\n"
+                response += (
+                    f"- **Functional Domain**: `{res.get('functional_domain')}`\n"
+                )
             return CallToolResult(content=[TextContent(type="text", text=response)])
         except Exception as e:
             return CallToolResult(
@@ -2387,7 +2400,9 @@ class FuzeAgentMCPServer:
             response += f"- **Brain ID**: `{res.get('id')}`\n"
             response += f"- **New Scope**: `{res.get('scope')}`\n"
             if res.get("functional_domain"):
-                response += f"- **Cross-Functional Domain**: `{res.get('functional_domain')}`\n"
+                response += (
+                    f"- **Cross-Functional Domain**: `{res.get('functional_domain')}`\n"
+                )
             if res.get("team_id"):
                 response += f"- **Team ID**: `{res.get('team_id')}`\n"
             if res.get("agent_id"):
@@ -2473,11 +2488,14 @@ class FuzeAgentMCPServer:
 
     async def run_sse(self, host: str = "localhost", port: int = 8001):
         """Run the MCP server with SSE transport"""
-        logger.info("Starting MCP server with SSE transport", host=host, port=port)
+        logger.info(
+            {"host": host, "port": port}, "Starting MCP server with SSE transport"
+        )
 
         # Create a simple health endpoint
-        from aiohttp import web, web_runner
         import asyncio
+
+        from aiohttp import web, web_runner
 
         async def health_check(request):
             """Health check endpoint"""
@@ -2568,12 +2586,20 @@ async def main():
     # Get API URL from command line or environment variable
     api_url = args.api_url or os.getenv("FUZEAGENT_API_URL", "http://localhost:8000")
 
+    if (
+        os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+        and os.getenv("OTEL_SDK_DISABLED", "false").lower() != "true"
+    ):
+        init_telemetry(os.getenv("OTEL_SERVICE_NAME") or "fuzeagent-mcp-server")
+
     logger.info(
+        {
+            "api_url": api_url,
+            "transport": args.transport,
+            "host": args.host,
+            "port": args.port,
+        },
         "Starting FuzeAgent MCP Server",
-        api_url=api_url,
-        transport=args.transport,
-        host=args.host,
-        port=args.port,
     )
 
     # Create and run server
@@ -2583,7 +2609,7 @@ async def main():
     except KeyboardInterrupt:
         logger.info("Server stopped by user")
     except Exception as e:
-        logger.error("Server error", error=str(e))
+        logger.error({"error": str(e)}, "Server error")
         raise
     finally:
         await server.api_client.close()

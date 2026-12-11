@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from fuzefront_telemetry import TelemetryASGIMiddleware, init_telemetry
 from typing import List, Optional, Dict, Set
 
 # Configuration
@@ -63,6 +64,8 @@ app = FastAPI(
     dependencies=[Depends(get_current_user)],
     lifespan=lifespan,
 )
+app.add_middleware(TelemetryASGIMiddleware)
+
 
 # SECURITY (issue #6 MEDIUM-2): explicit, non-wildcard origins when credentials
 # are allowed (wildcard + credentials is both insecure and spec-invalid).
@@ -453,4 +456,6 @@ async def proxy_to_orchestrator(path: str, request: Request):
 
 if __name__ == "__main__":
     import uvicorn
+    if os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") and os.getenv("OTEL_SDK_DISABLED", "false").lower() != "true":
+        init_telemetry(os.getenv("OTEL_SERVICE_NAME") or "fuzeagent-hierarchy-api")
     uvicorn.run(app, host="0.0.0.0", port=8006)
