@@ -153,6 +153,55 @@ class BrainChatRequest(BaseModel):
     sessionHistory: Optional[List[Dict[str, str]]] = Field(default_factory=list)
 
 
+class BrainCreateRequest(BaseModel):
+    id: Optional[str] = Field(None, description="Optional custom brain ID")
+    name: str = Field(..., description="Brain name")
+    description: Optional[str] = Field("", description="Brain description")
+    organization_id: Optional[str] = Field("org_default", description="Organization ID")
+    scope: str = Field(
+        "organization",
+        description="Scope: organization, team, agent, or cross_functional",
+    )
+    functional_domain: Optional[str] = Field(
+        None,
+        description="Domain for cross-functional brain (e.g. frontend, devops, backend)",
+    )
+    team_id: Optional[str] = Field(None, description="Team ID if scope is team")
+    agent_id: Optional[str] = Field(None, description="Agent ID if scope is agent")
+    is_active: Optional[bool] = Field(True, description="Whether brain is active")
+    tags: Optional[List[str]] = Field(
+        default_factory=list, description="Categorization tags"
+    )
+    metadata: Optional[Dict[str, Any]] = Field(
+        default_factory=dict, description="Metadata key-value pairs"
+    )
+
+
+class BrainUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    organization_id: Optional[str] = None
+    scope: Optional[str] = None
+    functional_domain: Optional[str] = None
+    team_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    is_active: Optional[bool] = None
+    tags: Optional[List[str]] = None
+    metadata: Optional[Dict[str, Any]] = None
+
+
+class BrainAssociateRequest(BaseModel):
+    scope: str = Field(
+        ...,
+        description="Scope to associate with: organization, team, agent, cross_functional",
+    )
+    organization_id: Optional[str] = None
+    team_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    functional_domain: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
+
+
 # ---------------------------------------------------------------------------
 # In-Memory Platform Registry State
 # ---------------------------------------------------------------------------
@@ -612,6 +661,108 @@ async def get_brains_hierarchy():
             },
         ]
     }
+
+
+@router.get("/brains", summary="List Brains for Company/Organization")
+async def list_brains(
+    organization_id: Optional[str] = None,
+    scope: Optional[str] = None,
+    functional_domain: Optional[str] = None,
+    team_id: Optional[str] = None,
+    agent_id: Optional[str] = None,
+):
+    """List brains for company/organization with optional scope, team, or domain filters."""
+    return await brain_store.list_brains(
+        organization_id=organization_id,
+        scope=scope,
+        functional_domain=functional_domain,
+        team_id=team_id,
+        agent_id=agent_id,
+    )
+
+
+@router.post("/brains", summary="Create Brain (Org, Team, Agent, Cross-Functional)")
+async def create_brain(req: BrainCreateRequest):
+    """Create a new brain scoped to organization, team, agent persona, or cross-functional domain."""
+    data = req.model_dump() if hasattr(req, "model_dump") else req.dict()
+    return await brain_store.create_brain(data)
+
+
+@router.get("/brains/{brain_id}", summary="Get Brain Details")
+async def get_brain(brain_id: str):
+    """Retrieve metadata, status, and vector counts for a specific brain."""
+    brain = await brain_store.get_brain(brain_id)
+    if not brain:
+        raise HTTPException(status_code=404, detail=f"Brain '{brain_id}' not found")
+    return brain
+
+
+@router.put("/brains/{brain_id}", summary="Update Brain Configuration")
+async def update_brain(brain_id: str, req: BrainUpdateRequest):
+    """Update brain metadata, scope, tags, or active status."""
+    data = (
+        req.model_dump(exclude_unset=True)
+        if hasattr(req, "model_dump")
+        else req.dict(exclude_unset=True)
+    )
+    brain = await brain_store.update_brain(brain_id, data)
+    if not brain:
+        raise HTTPException(status_code=404, detail=f"Brain '{brain_id}' not found")
+    return brain
+
+
+@router.delete("/brains/{brain_id}", summary="Delete Brain")
+async def delete_brain(brain_id: str):
+    """Delete a brain and its associated wiki documents."""
+    success = await brain_store.delete_brain(brain_id)
+    if not success:
+        raise HTTPException(status_code=404, detail=f"Brain '{brain_id}' not found")
+    return {"status": "deleted", "brain_id": brain_id}
+
+
+@router.post(
+    "/brains/{brain_id}/associate",
+    summary="Associate Brain with Org, Team, Agent, or Cross-Functional Domain",
+)
+async def associate_brain(brain_id: str, req: BrainAssociateRequest):
+    """Dynamically associate or re-assign a brain to an org, team, agent, or functional domain."""
+    try:
+        data = (
+            req.model_dump(exclude_unset=True)
+            if hasattr(req, "model_dump")
+            else req.dict(exclude_unset=True)
+        )
+        updated = await brain_store.associate_brain(brain_id, data)
+        if not updated:
+            raise HTTPException(status_code=404, detail=f"Brain '{brain_id}' not found")
+        return updated
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get(
+    "/agents/{agent_id}/brains",
+    summary="Get Multi-Tier Brain Hierarchy for Agent (Including Cross-Functional)",
+)
+async def get_agent_brains(
+    agent_id: str,
+    team_id: Optional[str] = None,
+    functional_domain: Optional[str] = None,
+    organization_id: Optional[str] = "org_default",
+):
+    """
+    Resolve complete brain hierarchy for an agent:
+    1. Agent Persona Brain (e.g. react-dev, python-dev)
+    2. Team Brain (e.g. platform team)
+    3. Cross-Functional Brain (e.g. frontend agents share frontend brain, devops share devops brain)
+    4. Organization Global Brain (enterprise-wide baselines)
+    """
+    return await brain_store.get_agent_brains(
+        agent_id=agent_id,
+        team_id=team_id,
+        functional_domain=functional_domain,
+        organization_id=organization_id,
+    )
 
 
 @router.get("/brains/{brain_id}/documents", summary="List Documents in Brain Wiki")
@@ -1148,3 +1299,207 @@ async def multi_agent_websocket(websocket: WebSocket):
     finally:
         if websocket in ACTIVE_CHAT_CLIENTS:
             ACTIVE_CHAT_CLIENTS.remove(websocket)
+
+
+# ---------------------------------------------------------------------------
+# Track #5: Multimodal S3 Resumable Upload & Org Quota Endpoints (Flow 08)
+# ---------------------------------------------------------------------------
+try:
+    from .s3_storage import QuotaExceededError, s3_storage
+except ImportError:
+    from s3_storage import QuotaExceededError, s3_storage
+
+
+class S3ResumableInitRequest(BaseModel):
+    organization_id: str = "org_default"
+    brain_id: str = "brain_org_global"
+    filename: str
+    total_size_bytes: int
+    content_type: str = "application/octet-stream"
+    category: str = "media"
+
+
+class S3ResumableCompleteRequest(BaseModel):
+    organization_id: str = "org_default"
+    s3_key: str
+    upload_id: str
+    parts: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+@router.get("/s3/quota", summary="Get Organization S3 Storage Quota & Usage")
+async def get_s3_storage_quota(organization_id: str = "org_default"):
+    return s3_storage.get_storage_usage(organization_id)
+
+
+@router.post("/s3/multipart/initiate", summary="Initiate Resumable S3 Multipart Upload")
+async def initiate_s3_multipart_upload(req: S3ResumableInitRequest):
+    try:
+        return s3_storage.initiate_resumable_upload(
+            organization_id=req.organization_id,
+            brain_id=req.brain_id,
+            filename=req.filename,
+            total_size_bytes=req.total_size_bytes,
+            content_type=req.content_type,
+            category=req.category,
+        )
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+
+
+@router.post("/s3/multipart/complete", summary="Complete Resumable S3 Multipart Upload")
+async def complete_s3_multipart_upload(req: S3ResumableCompleteRequest):
+    return s3_storage.complete_resumable_upload(
+        organization_id=req.organization_id,
+        s3_key=req.s3_key,
+        upload_id=req.upload_id,
+        parts=req.parts,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Track #6: Multi-Tier Context Distillation & Chat Memory Promotion (Flow 09)
+# ---------------------------------------------------------------------------
+try:
+    from .chat_memory_promoter import chat_memory_promoter
+except ImportError:
+    from chat_memory_promoter import chat_memory_promoter
+
+
+class ContextDistillRequest(BaseModel):
+    agent_id: str = "python-dev"
+    query: str
+    team_id: Optional[str] = "team_platform"
+    functional_domain: Optional[str] = None
+    organization_id: str = "org_default"
+    token_budget: int = 4000
+
+
+class MemoryPromoteRequest(BaseModel):
+    session_id: str
+    agent_id: str = "python-dev"
+    user_messages: List[str]
+    agent_responses: List[str]
+    team_id: Optional[str] = "team_platform"
+    functional_domain: Optional[str] = None
+    organization_id: str = "org_default"
+
+
+@router.post(
+    "/brains/distill",
+    summary="Distill 4-Tier Hierarchical Brain Context with RRF & Token Budget",
+)
+async def distill_hierarchical_context(req: ContextDistillRequest):
+    return await brain_store.get_hierarchical_context_for_agent(
+        agent_id=req.agent_id,
+        query=req.query,
+        team_id=req.team_id,
+        functional_domain=req.functional_domain,
+        organization_id=req.organization_id,
+        token_budget=req.token_budget,
+    )
+
+
+@router.post(
+    "/brains/promote",
+    summary="Digest Completed Chat Turn and Promote Insights to Multi-Tier Brains",
+)
+async def promote_chat_memory(req: MemoryPromoteRequest):
+    return await chat_memory_promoter.digest_session_and_promote(
+        session_id=req.session_id,
+        agent_id=req.agent_id,
+        user_messages=req.user_messages,
+        agent_responses=req.agent_responses,
+        team_id=req.team_id,
+        functional_domain=req.functional_domain,
+        organization_id=req.organization_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Track #7: Agent Persona & Avatar Studio Endpoints (Flow 10)
+# ---------------------------------------------------------------------------
+try:
+    from .agent_persona_service import agent_persona_service
+except ImportError:
+    from agent_persona_service import agent_persona_service
+
+
+class AgentPersonaUpdateRequest(BaseModel):
+    human_name: Optional[str] = None
+    role_title: Optional[str] = None
+    bio: Optional[str] = None
+    organization_id: str = "org_default"
+
+
+@router.get("/personas", summary="List All Agent Personas & SVG Avatars")
+async def list_agent_personas():
+    return [
+        p.model_dump() if hasattr(p, "model_dump") else p.dict()
+        for p in agent_persona_service.list_personas()
+    ]
+
+
+@router.get("/personas/{agent_id}", summary="Get Agent Persona & SVG Avatar")
+async def get_agent_persona(agent_id: str):
+    p = agent_persona_service.get_persona(agent_id)
+    return p.model_dump() if hasattr(p, "model_dump") else p.dict()
+
+
+@router.put("/personas/{agent_id}", summary="Update Agent Persona & Regenerate Avatar")
+async def update_agent_persona(agent_id: str, req: AgentPersonaUpdateRequest):
+    p = agent_persona_service.update_persona(
+        agent_id=agent_id,
+        human_name=req.human_name,
+        role_title=req.role_title,
+        bio=req.bio,
+        organization_id=req.organization_id,
+    )
+    return p.model_dump() if hasattr(p, "model_dump") else p.dict()
+
+
+# ---------------------------------------------------------------------------
+# Direct /brains Root Router (for callers not using /api prefix)
+# ---------------------------------------------------------------------------
+brain_router = APIRouter(tags=["brains"])
+brain_router.add_api_route(
+    "/brains",
+    list_brains,
+    methods=["GET"],
+    summary="List Brains for Company/Organization",
+)
+brain_router.add_api_route(
+    "/brains",
+    create_brain,
+    methods=["POST"],
+    summary="Create Brain (Org, Team, Agent, Cross-Functional)",
+)
+brain_router.add_api_route(
+    "/brains/{brain_id}",
+    get_brain,
+    methods=["GET"],
+    summary="Get Brain Details",
+)
+brain_router.add_api_route(
+    "/brains/{brain_id}",
+    update_brain,
+    methods=["PUT"],
+    summary="Update Brain Configuration",
+)
+brain_router.add_api_route(
+    "/brains/{brain_id}",
+    delete_brain,
+    methods=["DELETE"],
+    summary="Delete Brain",
+)
+brain_router.add_api_route(
+    "/brains/{brain_id}/associate",
+    associate_brain,
+    methods=["POST"],
+    summary="Associate Brain with Org, Team, Agent, or Domain",
+)
+brain_router.add_api_route(
+    "/agents/{agent_id}/brains",
+    get_agent_brains,
+    methods=["GET"],
+    summary="Get Multi-Tier Brain Hierarchy for Agent",
+)

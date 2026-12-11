@@ -37,7 +37,7 @@ class LocalRepoResolver:
     The directory is keyed on the TENANT name, matching what the repo-sync init
     container clones to (``/repos/<tenant>``). Keying on the repo slug instead only
     coincides while every tenant name equals its repo name — a second tenant over an
-    existing repo (e.g. ``FuzeInfraOps`` over ``izzywdev/FuzeAgent``) would be read
+    existing repo (e.g. ``FuzeInfraOps`` over ``FuzeOne/FuzeAgent``) would be read
     from the wrong directory.
     """
 

@@ -135,7 +135,7 @@ missed this.
   off `main`**; never touch that checkout. (`git worktree add <path> -b feat/a2a-contract main`.)
 - **`gh pr` commands are GraphQL and fail SILENTLY at the rate limit** — they return empty instead of
   erroring, which already caused a script to report "NO-PR" for 18 PRs that existed. Prefer
-  `gh api` (REST, separate quota): `gh api -X POST repos/izzywdev/FuzeAgent/pulls --input body.json`.
+  `gh api` (REST, separate quota): `gh api -X POST repos/FuzeOne/FuzeAgent/pulls --input body.json`.
 - Windows/git-bash: don't pass MSYS `/tmp/...` paths to Windows Python; stale `.git/**/*.lock`
   (including `refs/heads/main.lock`, at depth 3) blocks ref updates after a timed-out git op.
 - **Verify, don't trust.** Confirm the remote SHA and the PR via the API before reporting done —

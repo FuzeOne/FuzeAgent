@@ -40,7 +40,7 @@ adding `providesTo` is a real step you must do first.
 ```jsonc
 // callee's .fuze/manifest.json — this file OWNS the grant
 {
-  "repo": "izzywdev/FuzePlan",
+  "repo": "FuzeOne/FuzePlan",
   "providesTo": ["FuzeSales", "FuzeService", "FuzeExecutive"],  // who may call you
   "dependsOn":  ["FuzeContact", "FuzeBI"]                       // advisory only
 }

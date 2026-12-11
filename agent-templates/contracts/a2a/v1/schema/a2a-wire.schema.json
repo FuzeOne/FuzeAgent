@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/izzywdev/FuzeAgent/agent-templates/contracts/a2a/v1/schema/a2a-wire.schema.json",
+  "$id": "https://github.com/FuzeOne/FuzeAgent/agent-templates/contracts/a2a/v1/schema/a2a-wire.schema.json",
   "title": "A2A wire types (JSON-RPC binding, v1 subset)",
   "description": "ProtoJSON (camelCase) serialization of the lf.a2a.v1 wire messages used by the Fuze v1 binding. Derived from the normative a2a.proto of A2A spec 1.0.0. Scope is the v1 method set from binding.md — push-notification config types are intentionally absent because those methods return PushNotificationNotSupportedError in v1.",
   "$defs": {
