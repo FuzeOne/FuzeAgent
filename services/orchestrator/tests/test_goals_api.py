@@ -3,6 +3,9 @@ Comprehensive test coverage for Goals Management API endpoints
 """
 
 import uuid
+import os
+
+import jwt
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -23,6 +26,7 @@ from services.orchestrator.main import app
 
 # Test client
 client = TestClient(app)
+client.headers.update({"Authorization": "Bearer " + jwt.encode({"sub": "test-suite", "roles": ["admin"]}, os.environ["JWT_SECRET"], algorithm="HS256")})
 
 
 # Test data fixtures
