@@ -1,5 +1,3 @@
----
----
 apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
 metadata:
@@ -7,9 +5,11 @@ metadata:
   namespace: fuzeagent
 spec:
   encryptedData:
-    .dockerconfigjson: AgCL9Ks2l5dHhLF6eXtkthdtkdDSBU5NNAILcevVJmGXmmIHhWhgNaSZ5T0FIhWT2u3s2ukdvONUuIBoRvEJWh3HV88VqyobTRO3BQ4CSCQ4fvzss8ICvqS5iTAra43XQsKnF483D8RWB2Kg7Md0mPSbfM806IGRgguvbGwdrI3XB1zQjB7RErdQL79K/P3evk2cqML1tZ1yR4ZNCo6jgUrKkRJERj6A9sPtjRoTbxEp2wc3MhdnoXC2Y3nIqKb1RHpr7v8cQnyMQqwrPwnLAEA/jKJHEm0sCpjzPV+8ifPtK07jZvIbVG1sDAOATl/J6mU94F60t037S+36Rqcty+lNYqDd1ReZuCXoZ8XUIsUVp1oWzXFmvfhYy4zg/r+OjP/D+dJgll/iuxuqd0AV5BVsmXW0axrgqZniu9JdASrBGoVXbyYMP2/2h/FnxABL6L++QPkD70YVq8iG53tWkxPVYvzykz7teA7qTQ0nY3EDSdv37/KOYg3gcDzSTLTunxl5Yp3DA+/zABNa36xg1iw7qOEbybyKcGCW5PwlO7tjh3XJf9Qz4a3YdBwffcJZDSJUItoNWpuhOvcl5w0u2cHryfNG9iS/9uynQsNY35ET1JUPaTx+E/YxXZ4ZxqedpXwrYqDW2H/WSmRvm9FtBNENUaRSmjwAZl0AYCfGAb2vzTMhqnS0RzQB2tn86WERCFPCvUE+OyfNIHYJ2WzNoN9oMkSuZJXbOvEMl/LKxI04RbkGZSw0zqyuDdl7xHXZWS+5SxMCP0fj/iG2shtF+TrYB3VR0MLp6jNcHh2ORHIa83mI5bNGZK0FhLdgWjtUfTtrfxGyuKrneCu0k6irFkS1Q+NaWeHHjMTDLomDBJ79DCC5+gRMtebysWdF28nmF7+toF/+ORPBaL/N3OIpW/2oXbapi4z9IHqIKEEiQCrLpob1NNpC/uaP
+    .dockerconfigjson: AgAyeZ5mVu0WDFpv/FoGahk35PnT8CXPDtD2LscpR2E6cgs7uYKh83Y9K77SPeu1WC5Ak6EpSO0Lj+i4FK6ySZ0coRJPTj77cVW49Xr4BVfMVn2tJx9BLOOpdG3n5+WG/R6mS237btrMB7tPmhEdzg4qP7U1O9ew2+rDpwDVZ2L9G3GIUDKqEPMolY5cYEiTTAGDrNa4SuaILM1e6Hd3Zh9Y+HSOM1MSvXSaJvMaQ1xQxDN+6LiTxpzamqwNf+pnT4qSeMEYcuysIZ/zCZ5btN3MgDqfoP02zpo8o1OALLRV0DbPFOnNrZXOsJidckcIg9oRGy8CTQhIA8V9cfBvA7eKM+VEvJr7Y6LUCGpxGEtHxfpqNoTd+PhEZEn/sQpmG7KM6emuRK0CZNyPWx1MQKngR2Z/yz8IFmyqLLFl8+Pqh8vbiDeNkRD9bVdy46Rmo8qKSrZxGUBiMdXKcWCMiNxbFI0RX9lCbPLTQ1RHO6GiAuyxE4RAjzfcdrdnrQKXNnnzuZT2oUAiL+NIz7n8V4qMt4SpbwyksTXFWEHrOlylPWBWtyuIJBBOhbL2PvvGFN2YklwXiiZG0yQHBdZB++ZSV/5ykqCwF/x9lythyvMSxhRDvaWov+aHP0erFzBZN/MMeXR2B4ywYaQ+g8aHrMcTx5jnz0rk3kWAOSKK7SaKhrbmmuJlCIrL/CZVx+VPia7bNOmJCrHa6AJ69V8=
   template:
     metadata:
       name: ghcr-pull
       namespace: fuzeagent
+      annotations:
+        sealedsecrets.bitnami.com/managed: 'true'
     type: kubernetes.io/dockerconfigjson
