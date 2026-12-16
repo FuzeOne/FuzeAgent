@@ -50,7 +50,7 @@ hierarchyApi:
 ui:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-ui
-    tag: 3ed068fcf1e8
+    tag: d4fa5c9f510e
 
 mcpServer:
   image:
