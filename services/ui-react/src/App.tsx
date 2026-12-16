@@ -1,5 +1,7 @@
 import './index.css';
 import './fuzeagent-ui/studio.css';
+import reactFlowStyles from '@xyflow/react/dist/style.css?inline';
+import studioStyles from './fuzeagent-ui/studio.css?inline';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Network,
@@ -169,6 +171,17 @@ function FuzeAgentDashboard() {
     (typeof window !== 'undefined' &&
       (Boolean((window as any).__FUZEFRONT__) || window.self !== window.top));
   const { theme, isDark, toggleTheme } = usePortalTheme();
+
+  // Federation exposes JavaScript without attaching its extracted CSS. Keep the
+  // app's styles with the embedded module so the host can render it correctly.
+  useEffect(() => {
+    if (!isEmbedded) return;
+    const style = document.createElement('style');
+    style.dataset.fuzeagentStyles = 'embedded';
+    style.textContent = `${reactFlowStyles}\n${studioStyles}`;
+    document.head.appendChild(style);
+    return () => style.remove();
+  }, [isEmbedded]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -562,9 +575,9 @@ function FuzeAgentDashboard() {
   }, [apiAgents, studioAgents]);
 
   return (
-    <div className={`fa-shell ${isDark ? 'dark' : 'light'}`} data-theme={isDark ? 'dark' : 'light'}>
+    <div className={`fa-shell ${isDark ? 'dark' : 'light'} ${isEmbedded ? 'embedded' : ''}`} data-theme={isDark ? 'dark' : 'light'}>
       {/* Left Rail Navigation Sidebar */}
-      <aside className={`fa-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
+      {!isEmbedded && <aside className={`fa-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
         <div className="fa-sidebar-brand">
           <div
             style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', minWidth: 0 }}
@@ -711,7 +724,7 @@ function FuzeAgentDashboard() {
             </div>
           )}
         </div>
-      </aside>
+      </aside>}
 
       {/* Main Content Area */}
       <div className="fa-main">
