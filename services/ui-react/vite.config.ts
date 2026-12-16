@@ -27,6 +27,10 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
+      // Zustand's CommonJS selector shim bundles its own React, which breaks
+      // hooks when the app renders inside the FuzeFront federation host.
+      'use-sync-external-store/shim/with-selector': path.resolve(__dirname, './src/federation/useSyncExternalStoreWithSelector.ts'),
+      'use-sync-external-store/shim/with-selector.js': path.resolve(__dirname, './src/federation/useSyncExternalStoreWithSelector.ts'),
       "@": path.resolve(__dirname, "./src"),
       "@izzywdev/fuzefront-design-system": path.resolve(__dirname, "../../../FuzeFront/design-system"),
       "@fuzefront/design-system": path.resolve(__dirname, "../../../FuzeFront/design-system"),
