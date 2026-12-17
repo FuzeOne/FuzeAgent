@@ -22,7 +22,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
-  CheckCircle2,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
 import TasksView from './components/TasksView';
@@ -41,46 +40,15 @@ import {
   AgentEnvSetupStudio,
   AgentPersonaAvatarStudio,
   CommandPalette,
-  DEFAULT_STUDIO_AGENTS,
-  DEFAULT_HUMAN_COUNTERPARTS,
-  DEFAULT_SQUADS,
+  ToastBanner,
+  useStudioState,
 } from './fuzeagent-ui';
 import type {
-  StudioAgent,
   HumanCounterpart,
   AgentEnvConfiguration,
   StudioNavSection,
 } from './fuzeagent-ui';
 import type { Agent, Task, AgentTemplate, Organization, Team } from './types';
-
-const STORAGE_AGENTS_KEY = 'fuzeagent_studio_agents_v3';
-const STORAGE_HUMANS_KEY = 'fuzeagent_studio_humans_v3';
-
-function loadStoredAgents(): StudioAgent[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_AGENTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return DEFAULT_STUDIO_AGENTS;
-}
-
-function loadStoredHumans(): HumanCounterpart[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_HUMANS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return DEFAULT_HUMAN_COUNTERPARTS;
-}
 
 const NAV_META: Record<
   StudioNavSection,
@@ -147,10 +115,24 @@ function FuzeAgentDashboard() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
 
-  // Studio 3.0 Unified State
-  const [studioAgents, setStudioAgents] = useState<StudioAgent[]>(loadStoredAgents);
-  const [humans, setHumans] = useState<HumanCounterpart[]>(loadStoredHumans);
-  const [squads] = useState(DEFAULT_SQUADS);
+  // Studio 3.0 Unified Backend-Hydrated State (PostgreSQL via /api/studio/bootstrap)
+  const {
+    squads,
+    humans,
+    agents: studioAgents,
+    tasks: studioTasks,
+    backendConnected,
+    syncing: studioSyncing,
+    toast: studioToast,
+    dismissToast,
+    refresh: refreshStudio,
+    addHuman,
+    deployAgent,
+    saveAgentEnv,
+    validateAgentEnv,
+    applyAgentSandbox,
+    dispatchTask,
+  } = useStudioState(currentOrganization?.id || 'org_default');
 
   // Navigation & Deep-Link State
   const [activeSection, setActiveSection] = useState<StudioNavSection>('org-chart');
@@ -163,7 +145,6 @@ function FuzeAgentDashboard() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [assignModalAgentId, setAssignModalAgentId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
 
   const { isPlatformMode } = useOrgContext();
   const isEmbedded =
@@ -182,30 +163,6 @@ function FuzeAgentDashboard() {
     document.head.appendChild(style);
     return () => style.remove();
   }, [isEmbedded]);
-
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
-    }, 4200);
-  }, []);
-
-  // Persist Studio Agents & Humans
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_AGENTS_KEY, JSON.stringify(studioAgents));
-    } catch {
-      // ignore storage quota
-    }
-  }, [studioAgents]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_HUMANS_KEY, JSON.stringify(humans));
-    } catch {
-      // ignore storage quota
-    }
-  }, [humans]);
 
   // Global Cmd+K / Ctrl+K Command Palette Shortcut
   useEffect(() => {
@@ -287,6 +244,7 @@ function FuzeAgentDashboard() {
         api.hierarchy.get('/organizations'),
         api.orchestrator.get('/templates').then((res: any) => (Array.isArray(res) ? res : res?.templates || [])),
         api.orchestrator.get('/tasks'),
+        refreshStudio(),
       ]);
 
       const fetchedOrgs: Organization[] = orgsRes.status === 'fulfilled' && Array.isArray(orgsRes.value) ? orgsRes.value : [];
@@ -321,7 +279,7 @@ function FuzeAgentDashboard() {
     } finally {
       setRefreshing(false);
     }
-  }, [currentOrganization, currentTeam]);
+  }, [currentOrganization, currentTeam, refreshStudio]);
 
   useEffect(() => {
     loadData();
@@ -376,65 +334,28 @@ function FuzeAgentDashboard() {
       updatedEnv: AgentEnvConfiguration,
       updatedMeta?: { humanCounterpartId?: string; imageTag?: string; model?: string }
     ) => {
-      setStudioAgents((prev) =>
-        prev.map((a) => {
-          if (a.id !== agentId) return a;
-          const mountedBrainIds = [
-            ...(updatedEnv.memory.orgBrainEnabled ? ['brain_org_global'] : []),
-            updatedEnv.memory.crossFunctionalBrainId,
-            updatedEnv.memory.teamBrainId,
-            updatedEnv.memory.agentPersonaBrainId,
-          ].filter(Boolean);
-          return {
-            ...a,
-            humanCounterpartId: updatedMeta?.humanCounterpartId ?? a.humanCounterpartId,
-            imageTag: updatedMeta?.imageTag ?? updatedEnv.imageUri,
-            model: updatedMeta?.model ?? updatedEnv.model,
-            mountedBrainIds,
-            tools: updatedEnv.tools.filter((t) => t.enabled).map((t) => t.id),
-            skills: updatedEnv.skills.filter((s) => s.enabled).map((s) => s.id),
-            envConfig: updatedEnv,
-          };
-        })
-      );
-      const name = studioAgents.find((a) => a.id === agentId)?.humanName || agentId;
-      showToast(`Saved environment configuration for ${name} (memory, image, setup.sh, tools & skills synced).`);
+      void saveAgentEnv(agentId, updatedEnv, updatedMeta);
     },
-    [studioAgents, showToast]
+    [saveAgentEnv]
   );
 
   const handleAddHumanCounterpart = useCallback(
     (human: HumanCounterpart) => {
-      setHumans((prev) => [...prev, human]);
-      showToast(`Added human counterpart ${human.name} (${human.title}) to the Organization Chart.`);
+      void addHuman(human);
     },
-    [showToast]
+    [addHuman]
   );
 
   const handleCreateAgent = useCallback(
     async (agentData: any) => {
-      const id = `agent-${Date.now().toString(36)}`;
-      const base = DEFAULT_STUDIO_AGENTS[0];
-      const newStudioAgent: StudioAgent = {
-        ...base,
-        id,
+      await deployAgent({
         humanName: agentData?.name || 'Nova',
         roleTitle: agentData?.role || 'Autonomous Engineer',
         technicalRole: agentData?.type || 'Full-Stack Specialist',
         status: 'active',
         currentTask: 'Initialized sandbox — ready for instructions',
         templateId: agentData?.template_id || 'custom',
-        paletteIndex: studioAgents.length % 5,
-        metrics: {
-          activeTasks: 0,
-          completedTasks: 0,
-          tokensToday: '0.0k',
-          sandboxCpu: '0.2 / 2.0 vCPU',
-          sandboxMem: '384Mi / 4Gi',
-          ttlRemainingMin: 30,
-        },
-      };
-      setStudioAgents((prev) => [newStudioAgent, ...prev]);
+      });
 
       if (currentTeam) {
         try {
@@ -445,40 +366,32 @@ function FuzeAgentDashboard() {
             await api.orchestrator.post('/agents', payload);
           }
         } catch {
-          // persisted in local Studio state even when offline
+          // persisted in Studio 3.0 backend store
         }
       }
       setShowCreateModal(false);
-      showToast(`Deployed new agent ${newStudioAgent.humanName} (${newStudioAgent.roleTitle}).`);
     },
-    [currentTeam, studioAgents.length, showToast]
+    [currentTeam, deployAgent]
   );
 
   const handleAssignTaskSubmit = useCallback(
     async (taskData: any) => {
       if (!assignModalAgentId) return;
       const target = studioAgents.find((a) => a.id === assignModalAgentId);
-      setStudioAgents((prev) =>
-        prev.map((a) =>
-          a.id === assignModalAgentId
-            ? {
-                ...a,
-                status: 'executing',
-                currentTask: taskData?.title || 'Executing assigned task',
-                metrics: { ...a.metrics, activeTasks: a.metrics.activeTasks + 1 },
-              }
-            : a
-        )
-      );
-      try {
-        await api.orchestrator.post(`/agents/${assignModalAgentId}/tasks`, taskData);
-      } catch {
-        // graceful local update
-      }
+      await dispatchTask({
+        title: taskData?.title || 'Executing assigned task',
+        description: taskData?.description || taskData?.objective || 'Assigned via FuzeAgent Studio 3.0',
+        priority: taskData?.priority || 'HIGH',
+        executionMode: taskData?.executionMode || 'Sequential Pipeline',
+        memoryScope: taskData?.memoryScope || 'Tier 1-4 Full Hierarchy',
+        assignedPods: [assignModalAgentId],
+        assignedAgentId: assignModalAgentId,
+        assignedAgentName: target?.humanName || assignModalAgentId,
+        branch: taskData?.branch || 'feat/agent-dispatch',
+      });
       setAssignModalAgentId(null);
-      showToast(`Dispatched "${taskData?.title || 'Task'}" to ${target?.humanName || assignModalAgentId}.`);
     },
-    [assignModalAgentId, studioAgents, showToast]
+    [assignModalAgentId, studioAgents, dispatchTask]
   );
 
   const activeExecutingCount = useMemo(
@@ -717,8 +630,8 @@ function FuzeAgentDashboard() {
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span className="fa-pulse-dot online" />
-                Bus Connected
+                <span className={`fa-pulse-dot ${backendConnected ? 'online' : 'warn'}`} />
+                {backendConnected ? 'Backend Synced' : 'Local Fallback'}
               </span>
               <span className="fa-mono">{activeExecutingCount}/{studioAgents.length} active</span>
             </div>
@@ -802,11 +715,11 @@ function FuzeAgentDashboard() {
               type="button"
               className="fa-btn"
               onClick={loadData}
-              disabled={refreshing}
+              disabled={refreshing || studioSyncing}
               title="Sync live orchestrator & hierarchy state"
               style={{ padding: '8px 10px' }}
             >
-              <RefreshCw size={14} style={{ animation: refreshing ? 'spin 1s linear infinite' : undefined }} />
+              <RefreshCw size={14} style={{ animation: refreshing || studioSyncing ? 'spin 1s linear infinite' : undefined }} />
             </button>
 
             <button
@@ -821,31 +734,12 @@ function FuzeAgentDashboard() {
         </header>
 
         {/* Live Toast Banner */}
-        {toast && (
-          <div
-            style={{
-              position: 'fixed',
-              bottom: 22,
-              right: 24,
-              zIndex: 80,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '11px 16px',
-              borderRadius: 12,
-              background: 'var(--fa-bg-surface)',
-              border: '1px solid rgba(52, 211, 153, 0.45)',
-              boxShadow: 'var(--fa-shadow-elevated)',
-              color: 'var(--fa-text-primary)',
-              fontSize: 13,
-              fontWeight: 500,
-              maxWidth: 460,
-            }}
-          >
-            <CheckCircle2 size={16} style={{ color: 'var(--fa-success)', flexShrink: 0 }} />
-            <span>{toast}</span>
-          </div>
-        )}
+        <ToastBanner
+          message={studioToast?.message ?? null}
+          tone={studioToast?.tone}
+          title={studioToast?.title}
+          onDismiss={dismissToast}
+        />
 
         {/* Active View Surface */}
         <main className={`fa-content ${activeSection === 'org-chart' || activeSection === 'chat' ? 'flush' : ''}`}>
@@ -904,6 +798,8 @@ function FuzeAgentDashboard() {
               selectedAgentId={envAgentId}
               onSelectAgent={setEnvAgentId}
               onSaveAgentEnv={handleSaveAgentEnv}
+              onValidateEnv={validateAgentEnv}
+              onApplySandbox={applyAgentSandbox}
               onChatWithAgent={handleChatWithAgent}
               onManageBrains={handleManageBrains}
             />
@@ -911,7 +807,41 @@ function FuzeAgentDashboard() {
 
           {activeSection === 'brains' && <BrainsMemoryHierarchy />}
           {activeSection === 'personas' && <AgentPersonaAvatarStudio />}
-          {activeSection === 'tasks' && <TasksView tasks={tasks} agents={legacyAgentsForTasks} />}
+          {activeSection === 'tasks' && (
+            <TasksView
+              tasks={
+                tasks.length > 0
+                  ? tasks
+                  : studioTasks.map((t): Task => ({
+                      id: t.id,
+                      title: t.title,
+                      description: t.description,
+                      type: t.executionMode || 'orchestrated',
+                      assigned_to: t.assignedAgentId || t.assignedPods[0] || 'orchestrator',
+                      assigned_agent_name:
+                        t.assignedAgentName || t.assignedPods[0] || 'FuzeAgent Orchestrator',
+                      status:
+                        t.status === 'running'
+                          ? 'in_progress'
+                          : t.status === 'queued'
+                            ? 'pending'
+                            : t.status === 'completed' || t.status === 'failed' || t.status === 'pending'
+                              ? t.status
+                              : 'in_progress',
+                      priority:
+                        t.priority === 'CRITICAL'
+                          ? 10
+                          : t.priority === 'HIGH'
+                            ? 8
+                            : t.priority === 'LOW'
+                              ? 2
+                              : 5,
+                      created_at: t.createdAt,
+                    }))
+              }
+              agents={legacyAgentsForTasks}
+            />
+          )}
           {activeSection === 'sandboxes' && <SandboxesView />}
           {activeSection === 'escalations' && <EscalationsView />}
         </main>

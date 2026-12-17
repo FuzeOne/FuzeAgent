@@ -1,5 +1,9 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react'
 import { api } from '../config/api'
+import { studioApi } from '../services/studioApi'
+import type { StudioTaskRecord } from '../services/studioApi'
+import { StatusBadge, ToastBanner } from './components'
+import type { StudioStatusValue, ToastTone } from './components'
 import type { Task, Agent } from '../types'
 
 export type PodStatus = 'READY' | 'ACTIVE' | 'STANDBY'
@@ -44,7 +48,7 @@ export interface OrchestratedTaskItem {
   executionMode: ExecutionMode
   memoryScope: MemoryScope
   assignedPods: string[]
-  status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
   createdAt: string
   subtasks: OrchestratedSubtask[]
 }
@@ -189,31 +193,50 @@ export const apiService = {
     executionMode: ExecutionMode
     memoryScope: MemoryScope
     selectedPods: string[]
+    assignedAgentId?: string
+    assignedAgentName?: string
     type?: string
   }) {
     try {
-      const response = await api.orchestrator.post('/tasks', {
+      const created = await studioApi.createTask({
         title: payload.title,
         description: payload.description,
+        priority: payload.priority,
+        executionMode: payload.executionMode,
+        memoryScope: payload.memoryScope,
+        assignedPods: payload.selectedPods,
+        assignedAgentId: payload.assignedAgentId,
+        assignedAgentName: payload.assignedAgentName,
         branch: payload.branch,
-        priority: payload.priorityScore,
-        priority_tier: payload.priority,
-        execution_mode: payload.executionMode,
-        memory_scope: payload.memoryScope,
-        target_pods: payload.selectedPods,
-        type: payload.type || 'multi_agent_orchestration',
-        status: 'in_progress',
       })
-      return response
+      return created
     } catch {
       return {
         id: `task-${Math.floor(1043 + Math.random() * 900)}`,
         title: payload.title,
         description: payload.description,
         branch: payload.branch,
-        priority: payload.priorityScore,
+        priority: payload.priority,
+        executionMode: payload.executionMode,
+        memoryScope: payload.memoryScope,
+        assignedPods: payload.selectedPods,
         status: 'in_progress',
-        created_at: new Date().toISOString(),
+        progress: 34,
+        logs: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }
+    }
+  },
+
+  async updateTask(taskId: string, patch: Partial<StudioTaskRecord>) {
+    try {
+      return await studioApi.updateTask(taskId, patch)
+    } catch {
+      return {
+        id: taskId,
+        status: patch.status || 'in_progress',
+        progress: patch.progress ?? 0,
       }
     }
   },
@@ -254,6 +277,115 @@ export const apiService = {
       }
     }
   },
+}
+
+function normalizePriorityLevel(value?: string): PriorityLevel {
+  const upper = (value || 'HIGH').toUpperCase()
+  if (upper === 'LOW' || upper === 'MEDIUM' || upper === 'HIGH' || upper === 'CRITICAL') {
+    return upper
+  }
+  return 'HIGH'
+}
+
+function normalizeExecutionMode(value?: string): ExecutionMode {
+  if (
+    value === 'Parallel Fan-Out' ||
+    value === 'Sequential Pipeline' ||
+    value === 'Consensus Review'
+  ) {
+    return value
+  }
+  return 'Parallel Fan-Out'
+}
+
+function normalizeMemoryScope(value?: string): MemoryScope {
+  if (
+    value === 'Tier 1-4 Full Hierarchy' ||
+    value === 'Team + Agent Scoped' ||
+    value === 'Ephemeral Sandbox Only'
+  ) {
+    return value
+  }
+  return 'Tier 1-4 Full Hierarchy'
+}
+
+function normalizeTaskStatus(value?: string): OrchestratedTaskItem['status'] {
+  const lower = (value || 'in_progress').toLowerCase()
+  if (lower === 'completed' || lower === 'done') return 'completed'
+  if (lower === 'cancelled' || lower === 'canceled') return 'cancelled'
+  if (lower === 'failed' || lower === 'error') return 'failed'
+  if (lower === 'pending' || lower === 'queued') return 'pending'
+  return 'in_progress'
+}
+
+function mapStudioTaskToOrchestratedItem(record: StudioTaskRecord): OrchestratedTaskItem {
+  const pods =
+    Array.isArray(record.assignedPods) && record.assignedPods.length > 0
+      ? record.assignedPods
+      : ['sbx-py-01']
+  const status = normalizeTaskStatus(record.status)
+  const mode = normalizeExecutionMode(record.executionMode)
+  const baseProgress =
+    status === 'completed'
+      ? 100
+      : typeof record.progress === 'number'
+      ? Math.max(0, Math.min(100, Math.round(record.progress)))
+      : status === 'pending'
+      ? 12
+      : 48
+
+  return {
+    id: String(record.id),
+    title: record.title,
+    objective: record.description || 'Autonomous multi-agent task execution',
+    branch: record.branch || 'main',
+    priority: normalizePriorityLevel(record.priority),
+    executionMode: mode,
+    memoryScope: normalizeMemoryScope(record.memoryScope),
+    assignedPods: pods,
+    status,
+    createdAt: record.createdAt || new Date().toISOString(),
+    subtasks: pods.map((podId, idx) => {
+      const pod = SANDBOX_PODS.find((p) => p.id === podId)
+      const progress =
+        status === 'completed'
+          ? 100
+          : status === 'cancelled' || status === 'failed'
+          ? baseProgress
+          : Math.max(10, Math.min(99, baseProgress - idx * 6))
+      return {
+        podId,
+        podName: pod?.name || record.assignedAgentName || podId,
+        label: `${mode}: ${record.title.slice(0, 56)}`,
+        progress,
+        status:
+          status === 'completed' || progress >= 100
+            ? 'completed'
+            : status === 'pending'
+            ? 'queued'
+            : 'executing',
+      }
+    }),
+  }
+}
+
+function mapTaskStatusToBadge(status: OrchestratedTaskItem['status']): {
+  badgeStatus: StudioStatusValue
+  label: string
+} {
+  switch (status) {
+    case 'completed':
+      return { badgeStatus: 'completed', label: 'COMPLETED' }
+    case 'cancelled':
+      return { badgeStatus: 'failed', label: 'CANCELLED' }
+    case 'failed':
+      return { badgeStatus: 'failed', label: 'FAILED' }
+    case 'pending':
+      return { badgeStatus: 'standby', label: 'PENDING' }
+    case 'in_progress':
+    default:
+      return { badgeStatus: 'running', label: 'IN PROGRESS' }
+  }
 }
 
 const INITIAL_ORCHESTRATED_TASKS: OrchestratedTaskItem[] = [
@@ -395,12 +527,66 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
   )
   const [branch, setBranch] = useState<string>('feat/multi-agent-ws-stream')
   const [isDispatching, setIsDispatching] = useState<boolean>(false)
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null)
   const [dispatchBanner, setDispatchBanner] = useState<string | null>(null)
+  const [toast, setToast] = useState<{ tone: ToastTone; title: string; message: string } | null>(
+    null
+  )
   const [activePodFilter, setActivePodFilter] = useState<string>('ALL')
   const [orchestratedTasks, setOrchestratedTasks] = useState<OrchestratedTaskItem[]>(
     INITIAL_ORCHESTRATED_TASKS
   )
   const [terminalLogs, setTerminalLogs] = useState<TerminalLogEntry[]>(INITIAL_TERMINAL_LOGS)
+
+  // Hydrate active tasks from PostgreSQL via Studio 3.0 API on mount
+  useEffect(() => {
+    let mounted = true
+    ;(async () => {
+      try {
+        const remoteTasks = await studioApi.listTasks()
+        if (!mounted || !Array.isArray(remoteTasks) || remoteTasks.length === 0) return
+
+        const mappedRemote = remoteTasks.map(mapStudioTaskToOrchestratedItem)
+        const remoteIds = new Set(mappedRemote.map((t) => t.id))
+
+        setOrchestratedTasks((prev) => [
+          ...mappedRemote,
+          ...prev.filter((t) => !remoteIds.has(t.id)),
+        ])
+
+        const hydratedLogs: TerminalLogEntry[] = []
+        for (const rec of remoteTasks) {
+          if (Array.isArray(rec.logs) && rec.logs.length > 0) {
+            const podId = rec.assignedPods?.[0] || 'sbx-py-01'
+            rec.logs.forEach((line, idx) => {
+              hydratedLogs.push({
+                id: `remote-${rec.id}-${idx}`,
+                timestamp: rec.updatedAt
+                  ? new Date(rec.updatedAt).toLocaleTimeString('en-GB', { hour12: false })
+                  : 'SYNC',
+                podId,
+                tag: 'SYNC',
+                message: line,
+              })
+            })
+          }
+        }
+        if (hydratedLogs.length > 0) {
+          setTerminalLogs((prev) => {
+            const seen = new Set(prev.map((l) => l.id))
+            const fresh = hydratedLogs.filter((l) => !seen.has(l.id))
+            return fresh.length > 0 ? [...prev, ...fresh] : prev
+          })
+        }
+      } catch {
+        // Offline / unit-test mode: keep INITIAL_ORCHESTRATED_TASKS
+      }
+    })()
+
+    return () => {
+      mounted = false
+    }
+  }, [])
 
   // Merge any incoming tasks from parent props so existing tasks are visible on the board
   const mergedTasks = useMemo(() => {
@@ -499,6 +685,7 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
     setDispatchBanner(null)
 
     try {
+      const leadAgentObj = agents.find((ag) => ag.id === targetAgentSelect)
       const created = await customApiService.createTask({
         title: title.trim(),
         description: objective.trim(),
@@ -508,9 +695,49 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
         executionMode,
         memoryScope,
         selectedPods,
+        assignedAgentId: targetAgentSelect,
+        assignedAgentName: leadAgentObj?.name || targetAgentSelect,
       })
 
-      const taskId = String(created?.id || Math.floor(1045 + Math.random() * 900))
+      const taskId = String(created?.id || `task-${Math.floor(1045 + Math.random() * 900)}`)
+      const displayId = taskId.replace(/^task-/, '')
+
+      const ts = formatNowTimestamp()
+      const newLogs: TerminalLogEntry[] = [
+        {
+          id: `log-${Date.now()}-1`,
+          timestamp: ts,
+          podId: selectedPods[0],
+          tag: 'DISPATCH',
+          message: `Task #${displayId} dispatched across ${selectedPods.join(', ')} [${executionMode}]`,
+        },
+        {
+          id: `log-${Date.now()}-2`,
+          timestamp: ts,
+          podId: selectedPods[0],
+          tag: 'CONNECT',
+          message: `Memory scope bound: ${memoryScope} · Branch target: ${branch.trim() || 'main'}`,
+        },
+        {
+          id: `log-${Date.now()}-3`,
+          timestamp: ts,
+          podId: selectedPods[selectedPods.length - 1],
+          tag: 'STREAM',
+          message: `Priority ${priority} (${selectedPriorityConfig.tokenConcurrency}) active on /api/ws/multi-agent`,
+        },
+      ]
+
+      // Persist live dispatch logs & running status to PostgreSQL
+      const logLines = newLogs.map((l) => `[${l.timestamp}] [${l.podId}] [${l.tag}] ${l.message}`)
+      void studioApi
+        .updateTask(taskId, {
+          status: 'in_progress',
+          progress: 34,
+          logs: logLines,
+        })
+        .catch(() => {
+          // Offline / mock fallback
+        })
 
       await Promise.all(
         selectedPods.map((podId) =>
@@ -539,7 +766,7 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
       })
 
       const newTaskItem: OrchestratedTaskItem = {
-        id: taskId.replace(/^task-/, ''),
+        id: taskId,
         title: title.trim(),
         objective: objective.trim(),
         branch: branch.trim() || 'main',
@@ -553,39 +780,68 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
       }
 
       setOrchestratedTasks((prev) => [newTaskItem, ...prev])
-
-      const ts = formatNowTimestamp()
-      const newLogs: TerminalLogEntry[] = [
-        {
-          id: `log-${Date.now()}-1`,
-          timestamp: ts,
-          podId: selectedPods[0],
-          tag: 'DISPATCH',
-          message: `Task #${newTaskItem.id} dispatched across ${selectedPods.join(', ')} [${executionMode}]`,
-        },
-        {
-          id: `log-${Date.now()}-2`,
-          timestamp: ts,
-          podId: selectedPods[0],
-          tag: 'CONNECT',
-          message: `Memory scope bound: ${memoryScope} · Branch target: ${newTaskItem.branch}`,
-        },
-        {
-          id: `log-${Date.now()}-3`,
-          timestamp: ts,
-          podId: selectedPods[selectedPods.length - 1],
-          tag: 'STREAM',
-          message: `Priority ${priority} (${selectedPriorityConfig.tokenConcurrency}) active on /api/ws/multi-agent`,
-        },
-      ]
-
       setTerminalLogs((prev) => [...prev, ...newLogs])
-      setDispatchBanner(
-        `Dispatched Task #${newTaskItem.id} to ${selectedPods.length} sandbox pod(s) in ${executionMode} mode.`
-      )
+      const summaryMsg = `Dispatched Task #${displayId} to ${selectedPods.length} sandbox pod(s) in ${executionMode} mode.`
+      setDispatchBanner(summaryMsg)
+      setToast({
+        tone: 'success',
+        title: 'Task Dispatched & Persisted',
+        message: summaryMsg,
+      })
       onTaskCreated?.(newTaskItem)
     } finally {
       setIsDispatching(false)
+    }
+  }
+
+  const handleUpdateTaskStatus = async (
+    task: OrchestratedTaskItem,
+    nextStatus: 'completed' | 'cancelled'
+  ) => {
+    setUpdatingTaskId(task.id)
+    const nextProgress = nextStatus === 'completed' ? 100 : 0
+    const ts = formatNowTimestamp()
+    const podId = task.assignedPods[0] || 'sbx-py-01'
+    const logEntry: TerminalLogEntry = {
+      id: `log-${Date.now()}-${nextStatus}`,
+      timestamp: ts,
+      podId,
+      tag: nextStatus === 'completed' ? 'VERIFY' : 'SYNC',
+      message:
+        nextStatus === 'completed'
+          ? `Task #${task.id} marked COMPLETED (100%) across ${task.assignedPods.join(', ')}`
+          : `Task #${task.id} CANCELLED by operator`,
+    }
+
+    try {
+      await studioApi.updateTask(task.id, {
+        status: nextStatus,
+        progress: nextProgress,
+      })
+    } catch {
+      // Offline / showcase task fallback
+    } finally {
+      setOrchestratedTasks((prev) =>
+        prev.map((item) => {
+          if (item.id !== task.id) return item
+          return {
+            ...item,
+            status: nextStatus,
+            subtasks: item.subtasks.map((st) => ({
+              ...st,
+              progress: nextStatus === 'completed' ? 100 : st.progress,
+              status: nextStatus === 'completed' ? 'completed' : st.status,
+            })),
+          }
+        })
+      )
+      setTerminalLogs((prev) => [...prev, logEntry])
+      setToast({
+        tone: nextStatus === 'completed' ? 'success' : 'warning',
+        title: nextStatus === 'completed' ? 'Task Completed' : 'Task Cancelled',
+        message: `Task #${task.id} updated to ${nextStatus.toUpperCase()} (${nextProgress}%).`,
+      })
+      setUpdatingTaskId(null)
     }
   }
 
@@ -1464,126 +1720,180 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {mergedTasks.slice(0, 4).map((task) => (
-                  <div
-                    key={task.id}
-                    style={{
-                      padding: '12px',
-                      borderRadius: '8px',
-                      backgroundColor: 'var(--ff-bg-elevated)',
-                      border: '1px solid var(--ff-border)',
-                    }}
-                  >
+                {mergedTasks.slice(0, 6).map((task) => {
+                  const badge = mapTaskStatusToBadge(task.status)
+                  const isTerminal =
+                    task.status === 'completed' ||
+                    task.status === 'cancelled' ||
+                    task.status === 'failed'
+                  const isUpdating = updatingTaskId === task.id
+                  return (
                     <div
+                      key={task.id}
                       style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        gap: '8px',
-                        marginBottom: '6px',
+                        padding: '12px',
+                        borderRadius: '8px',
+                        backgroundColor: 'var(--ff-bg-elevated)',
+                        border: '1px solid var(--ff-border)',
                       }}
                     >
-                      <div>
-                        <span
-                          style={{
-                            fontFamily: 'var(--font-mono, monospace)',
-                            fontSize: '10px',
-                            color: '#29d3e6',
-                            marginRight: '6px',
-                          }}
-                        >
-                          #{task.id}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            color: 'var(--ff-text-primary)',
-                          }}
-                        >
-                          {task.title}
-                        </span>
-                      </div>
-                      <span
+                      <div
                         style={{
-                          fontFamily: 'var(--font-mono, monospace)',
-                          fontSize: '10px',
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          backgroundColor:
-                            task.status === 'completed'
-                              ? 'rgba(52, 211, 153, 0.14)'
-                              : 'rgba(110, 92, 255, 0.16)',
-                          color: task.status === 'completed' ? '#34d399' : '#29d3e6',
-                          flexShrink: 0,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'flex-start',
+                          gap: '8px',
+                          marginBottom: '6px',
                         }}
                       >
-                        {task.status.toUpperCase()}
-                      </span>
-                    </div>
-
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: '6px',
-                        fontSize: '10px',
-                        fontFamily: 'var(--font-mono, monospace)',
-                        color: 'var(--ff-text-secondary)',
-                        marginBottom: '8px',
-                      }}
-                    >
-                      <span>Mode: {task.executionMode}</span>
-                      <span>·</span>
-                      <span>Scope: {task.memoryScope}</span>
-                      <span>·</span>
-                      <span>Branch: {task.branch}</span>
-                    </div>
-
-                    {/* Subtask Progress Bars */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {task.subtasks.map((st) => (
-                        <div key={`${task.id}-${st.podId}`}>
-                          <div
+                        <div>
+                          <span
                             style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              fontSize: '10px',
                               fontFamily: 'var(--font-mono, monospace)',
-                              marginBottom: '3px',
+                              fontSize: '10px',
+                              color: '#29d3e6',
+                              marginRight: '6px',
                             }}
                           >
-                            <span style={{ color: 'var(--ff-text-primary)' }}>
-                              [{st.podId}] {st.podName}
-                            </span>
-                            <span style={{ color: '#29d3e6' }}>{st.progress}%</span>
-                          </div>
-                          <div
+                            #{task.id}
+                          </span>
+                          <span
                             style={{
-                              width: '100%',
-                              height: '5px',
-                              backgroundColor: 'var(--ff-bg-base)',
-                              borderRadius: '9999px',
-                              overflow: 'hidden',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              color: 'var(--ff-text-primary)',
                             }}
                           >
+                            {task.title}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <StatusBadge
+                            status={badge.badgeStatus}
+                            label={badge.label}
+                            size="sm"
+                          />
+                          {!isTerminal && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                data-action={`complete-task-${task.id}`}
+                                onClick={() => {
+                                  void handleUpdateTaskStatus(task, 'completed')
+                                }}
+                                style={{
+                                  fontFamily: 'var(--font-mono, monospace)',
+                                  fontSize: '10px',
+                                  fontWeight: 600,
+                                  padding: '2px 8px',
+                                  borderRadius: '4px',
+                                  border: '1px solid rgba(52, 211, 153, 0.45)',
+                                  backgroundColor: 'rgba(52, 211, 153, 0.14)',
+                                  color: '#34d399',
+                                  cursor: isUpdating ? 'wait' : 'pointer',
+                                }}
+                              >
+                                Complete
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                data-action={`cancel-task-${task.id}`}
+                                onClick={() => {
+                                  void handleUpdateTaskStatus(task, 'cancelled')
+                                }}
+                                style={{
+                                  fontFamily: 'var(--font-mono, monospace)',
+                                  fontSize: '10px',
+                                  fontWeight: 600,
+                                  padding: '2px 8px',
+                                  borderRadius: '4px',
+                                  border: '1px solid rgba(242, 107, 122, 0.45)',
+                                  backgroundColor: 'rgba(242, 107, 122, 0.14)',
+                                  color: '#f26b7a',
+                                  cursor: isUpdating ? 'wait' : 'pointer',
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: '6px',
+                          fontSize: '10px',
+                          fontFamily: 'var(--font-mono, monospace)',
+                          color: 'var(--ff-text-secondary)',
+                          marginBottom: '8px',
+                        }}
+                      >
+                        <span>Priority: {task.priority}</span>
+                        <span>·</span>
+                        <span>Mode: {task.executionMode}</span>
+                        <span>·</span>
+                        <span>Scope: {task.memoryScope}</span>
+                        <span>·</span>
+                        <span>Branch: {task.branch}</span>
+                      </div>
+
+                      {/* Subtask Progress Bars */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {task.subtasks.map((st) => (
+                          <div key={`${task.id}-${st.podId}`}>
                             <div
                               style={{
-                                width: `${st.progress}%`,
-                                height: '100%',
-                                background:
-                                  st.progress >= 100
-                                    ? '#34d399'
-                                    : 'linear-gradient(90deg, var(--ff-accent) 0%, #29d3e6 100%)',
-                                transition: 'width 0.3s ease',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                fontSize: '10px',
+                                fontFamily: 'var(--font-mono, monospace)',
+                                marginBottom: '3px',
                               }}
-                            />
+                            >
+                              <span style={{ color: 'var(--ff-text-primary)' }}>
+                                [{st.podId}] {st.podName}
+                              </span>
+                              <span style={{ color: '#29d3e6' }}>{st.progress}%</span>
+                            </div>
+                            <div
+                              style={{
+                                width: '100%',
+                                height: '5px',
+                                backgroundColor: 'var(--ff-bg-base)',
+                                borderRadius: '9999px',
+                                overflow: 'hidden',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: `${st.progress}%`,
+                                  height: '100%',
+                                  background:
+                                    st.progress >= 100
+                                      ? '#34d399'
+                                      : 'linear-gradient(90deg, var(--ff-accent) 0%, #29d3e6 100%)',
+                                  transition: 'width 0.3s ease',
+                                }}
+                              />
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
 
@@ -1669,6 +1979,12 @@ export const MultiAgentTaskOrchestration: React.FC<MultiAgentTaskOrchestrationPr
           </div>
         </div>
       </div>
+      <ToastBanner
+        message={toast?.message ?? null}
+        tone={toast?.tone ?? 'info'}
+        title={toast?.title}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   )
 }

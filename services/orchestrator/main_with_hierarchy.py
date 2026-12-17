@@ -19,6 +19,13 @@ from a2a_tenant_registration import router as a2a_tenant_registration_router
 from agent_templates import AgentCategory, template_manager
 from database import DatabaseManager
 from hierarchy_endpoints import router as hierarchy_router
+
+try:
+    from .studio_router import router as studio_router
+    from .studio_router import tasks_compat_router
+except ImportError:
+    from studio_router import router as studio_router
+    from studio_router import tasks_compat_router
 from migration_manager import MigrationManager
 from models import (
     Agent,
@@ -190,6 +197,9 @@ app.add_middleware(
 
 # Include hierarchy router for organizational visualization
 app.include_router(hierarchy_router)
+# FuzeAgent Studio 3.0 Unified Backend API
+app.include_router(studio_router)
+app.include_router(tasks_compat_router)
 
 # A2A runtime tenant registration (izzywdev/FuzeAgent#203 slice 2)
 app.include_router(a2a_tenant_registration_router)

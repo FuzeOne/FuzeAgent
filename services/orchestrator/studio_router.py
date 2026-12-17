@@ -1,0 +1,1715 @@
+"""
+FuzeAgent Studio 3.0 FastAPI Router & Tasks Compatibility Router.
+
+Provides complete CRUD and orchestration APIs for:
+- Studio bootstrap (squads, human counterparts, agents, blueprints, tasks, stats)
+- Human counterparts & Squads management
+- Agents & Agent Environment Configuration (update, server-side validate, sandbox apply)
+- Agent Blueprints (Level 2 templates)
+- Multi-agent task orchestration (+ /api/tasks compatibility router)
+- Orchestrator & Direct Agent chat with 4-tier RAG citations, @mention task
+  delegation, mirrored thread notices, real timezone answers, optional live
+  Anthropic completions, and chat memory promotion.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional, Union
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Body, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+try:
+    from anthropic import AsyncAnthropic
+
+    ANTHROPIC_AVAILABLE = True
+except ImportError:
+    AsyncAnthropic = None  # type: ignore[assignment]
+    ANTHROPIC_AVAILABLE = False
+
+try:
+    from . import brain_store, studio_store
+except ImportError:
+    import brain_store
+    import studio_store
+
+try:
+    from .fuzekeys_resolver import fuzekeys_resolver
+except ImportError:
+    from fuzekeys_resolver import fuzekeys_resolver
+
+try:
+    from .kubernetes_sandbox_driver import k8s_sandbox_driver
+except ImportError:
+    from kubernetes_sandbox_driver import k8s_sandbox_driver
+
+try:
+    from .image_registry_router import ACTIVE_SANDBOXES
+except ImportError:
+    from image_registry_router import ACTIVE_SANDBOXES
+
+try:
+    from .chat_memory_promoter import chat_memory_promoter
+except ImportError:
+    try:
+        from chat_memory_promoter import chat_memory_promoter
+    except ImportError:
+        chat_memory_promoter = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/studio", tags=["studio-3.0"])
+tasks_compat_router = APIRouter(prefix="/api", tags=["tasks-compat"])
+
+
+# ---------------------------------------------------------------------------
+# Strict Pydantic v2 Models (1:1 match with studioTypes.ts & templateRegistry.ts)
+# ---------------------------------------------------------------------------
+
+
+class HumanCounterpartModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1)
+    department: str = Field(default="Engineering")
+    email: str = Field(default="")
+    initials: Optional[str] = None
+    color: str = Field(default="#3B82F6")
+    role: Literal["executive", "lead", "reviewer", "owner"] = "lead"
+    overseesSquadIds: List[str] = Field(default_factory=list)
+    pairedAgentIds: List[str] = Field(default_factory=list)
+    approvalAuthority: str = Field(default="PR Merge, Task Sign-off")
+    status: Literal["online", "in-review", "away"] = "online"
+
+
+class StudioSquadModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1)
+    domain: Literal["backend", "frontend", "devops", "qa", "security", "platform"] = (
+        "platform"
+    )
+    description: str = Field(default="")
+    leadHumanId: str = Field(default="human-vp-eng")
+    teamBrainId: str = Field(default="brain_team_platform")
+    color: str = Field(default="#3B82F6")
+
+
+class AgentToolConfigModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    category: Literal["runtime", "vcs", "data", "browser", "cloud", "comms"] = "runtime"
+    description: str = ""
+    enabled: bool = True
+    permission: Literal["auto", "ask-human", "disabled"] = "auto"
+
+
+class AgentSkillConfigModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    description: str = ""
+    category: str = "General"
+    enabled: bool = True
+
+
+class SecretBindingModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    keyName: str
+    secretRef: str
+    description: str = ""
+
+
+class AgentMemoryConfigModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    orgBrainEnabled: bool = True
+    crossFunctionalBrainId: str = ""
+    teamBrainId: str = ""
+    agentPersonaBrainId: str = ""
+    ephemeralSessionEnabled: bool = True
+    rrfTokenBudget: int = 4000
+    graphRag2HopEnabled: bool = True
+    autoPromoteChatMemory: bool = True
+
+
+class McpServerConfigModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+    url: str
+    enabled: bool = True
+
+
+class AgentEnvConfigurationModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    imageTemplateId: str = "python-dev"
+    imageUri: str = "ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest"
+    model: str = "claude-sonnet-4-20250514"
+    temperature: float = 0.2
+    cpuLimit: str = "2.0"
+    memoryLimit: str = "4Gi"
+    timeoutSeconds: int = 1800
+    networkIsolation: Literal["strict", "outbound-only", "fuzefront-internal"] = (
+        "outbound-only"
+    )
+    autoShutdownOnIdle: bool = True
+    setupScript: str = '#!/bin/bash\nset -e\nexec /usr/local/bin/session-relay "$@"'
+    dockerfileOverlay: str = (
+        "FROM ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest\nUSER agent"
+    )
+    envVars: Dict[str, str] = Field(default_factory=dict)
+    secretBindings: List[SecretBindingModel] = Field(default_factory=list)
+    memory: AgentMemoryConfigModel = Field(default_factory=AgentMemoryConfigModel)
+    tools: List[AgentToolConfigModel] = Field(default_factory=list)
+    skills: List[AgentSkillConfigModel] = Field(default_factory=list)
+    mcpServers: List[McpServerConfigModel] = Field(default_factory=list)
+    systemPrompt: str = ""
+    costThresholdUsd: float = 5.0
+    requiresApprovalForDestructive: bool = True
+
+
+class AgentMetricsModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    activeTasks: int = 0
+    completedTasks: int = 0
+    tokensToday: str = "0k"
+    sandboxCpu: str = "0.0 / 2.0 vCPU"
+    sandboxMem: str = "0Mi / 4Gi"
+    ttlRemainingMin: int = 30
+
+
+class StudioAgentModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: Optional[str] = None
+    humanName: str = Field(..., min_length=1)
+    roleTitle: str = Field(..., min_length=1)
+    technicalRole: str = Field(default="Autonomous AI Engineer")
+    squadId: str = Field(default="squad-platform")
+    squadName: str = Field(default="Platform Backend Squad")
+    functionalDomain: Literal["backend", "frontend", "devops", "qa", "security"] = (
+        "backend"
+    )
+    status: Literal["active", "executing", "standby", "offline"] = "active"
+    currentTask: str = Field(default="Ready for commands")
+    humanCounterpartId: str = Field(default="human-vp-eng")
+    colorTheme: str = Field(default="#3B82F6")
+    paletteIndex: int = Field(default=0)
+    bio: str = Field(default="")
+    templateId: str = Field(default="tmpl-fullstack-dev")
+    imageTag: str = Field(
+        default="ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest"
+    )
+    model: str = Field(default="claude-sonnet-4-20250514")
+    mountedBrainIds: List[str] = Field(default_factory=lambda: ["brain_org_global"])
+    tools: List[str] = Field(default_factory=list)
+    skills: List[str] = Field(default_factory=list)
+    metrics: Optional[AgentMetricsModel] = None
+    envConfig: Optional[AgentEnvConfigurationModel] = None
+
+
+class AgentEnvUpdateRequest(BaseModel):
+    """Accepts either nested envConfig or flat AgentEnvConfiguration fields + top-level sync fields."""
+
+    model_config = ConfigDict(extra="allow")
+
+    envConfig: Optional[AgentEnvConfigurationModel] = None
+    humanCounterpartId: Optional[str] = None
+    imageTag: Optional[str] = None
+    model: Optional[str] = None
+    mountedBrainIds: Optional[List[str]] = None
+    tools: Optional[List[Union[str, AgentToolConfigModel]]] = None
+    skills: Optional[List[Union[str, AgentSkillConfigModel]]] = None
+    imageTemplateId: Optional[str] = None
+    imageUri: Optional[str] = None
+    temperature: Optional[float] = None
+    cpuLimit: Optional[str] = None
+    memoryLimit: Optional[str] = None
+    timeoutSeconds: Optional[int] = None
+    networkIsolation: Optional[str] = None
+    autoShutdownOnIdle: Optional[bool] = None
+    setupScript: Optional[str] = None
+    dockerfileOverlay: Optional[str] = None
+    envVars: Optional[Dict[str, str]] = None
+    secretBindings: Optional[List[SecretBindingModel]] = None
+    memory: Optional[AgentMemoryConfigModel] = None
+    mcpServers: Optional[List[McpServerConfigModel]] = None
+    systemPrompt: Optional[str] = None
+    costThresholdUsd: Optional[float] = None
+    requiresApprovalForDestructive: Optional[bool] = None
+
+
+class SandboxApplyRequest(AgentEnvUpdateRequest):
+    organization_id: Optional[str] = None
+
+
+class ConnectorBindingModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    type: Literal["github", "postgres", "slack", "jira", "redis"] = "github"
+    description: Optional[str] = ""
+    scope: Optional[str] = None
+
+
+class BrainBindingModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    category: Literal["engineering", "architecture", "product", "database"] = (
+        "engineering"
+    )
+    documentCount: Optional[int] = 0
+
+
+class AgentBlueprintModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1)
+    role: str = Field(..., min_length=1)
+    category: Literal[
+        "development", "devops", "marketing", "qa", "security", "management"
+    ] = "development"
+    description: str = Field(default="")
+    imageTemplateId: str = Field(default="python-dev")
+    imageTemplateName: Optional[str] = None
+    networkPolicy: Literal[
+        "strict-isolated", "fuzefront-internal", "egress-allowlisted", "full-access"
+    ] = "fuzefront-internal"
+    connectors: List[ConnectorBindingModel] = Field(default_factory=list)
+    brains: List[BrainBindingModel] = Field(default_factory=list)
+    defaultGoal: str = Field(default="")
+    defaultBackstory: str = Field(default="")
+    systemPrompt: str = Field(default="")
+    tools: List[str] = Field(default_factory=list)
+    skills: List[str] = Field(default_factory=list)
+    defaultModel: str = Field(default="claude-sonnet-4-20250514")
+    defaultTemperature: float = Field(default=0.2)
+    created_at: Optional[str] = None
+
+
+class OrchestratedSubtaskModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    podId: str
+    podName: str
+    label: str
+    progress: int = 0
+    status: Literal["queued", "executing", "completed"] = "queued"
+
+
+class StudioTaskCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: Optional[str] = None
+    title: str = Field(..., min_length=1)
+    objective: Optional[str] = None
+    description: Optional[str] = None
+    branch: Optional[str] = None
+    priority: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"] = "MEDIUM"
+    executionMode: Literal[
+        "Parallel Fan-Out", "Sequential Pipeline", "Consensus Review"
+    ] = "Parallel Fan-Out"
+    memoryScope: Literal[
+        "Tier 1-4 Full Hierarchy", "Team + Agent Scoped", "Ephemeral Sandbox Only"
+    ] = "Tier 1-4 Full Hierarchy"
+    agentId: Optional[str] = None
+    agent_id: Optional[str] = None
+    assignedPods: List[str] = Field(default_factory=list)
+    status: Literal["pending", "in_progress", "completed", "failed"] = "pending"
+    progress: Optional[int] = None
+    subtasks: List[OrchestratedSubtaskModel] = Field(default_factory=list)
+    organization_id: Optional[str] = None
+
+
+class StudioTaskUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    title: Optional[str] = None
+    objective: Optional[str] = None
+    description: Optional[str] = None
+    branch: Optional[str] = None
+    priority: Optional[Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]] = None
+    executionMode: Optional[
+        Literal["Parallel Fan-Out", "Sequential Pipeline", "Consensus Review"]
+    ] = None
+    memoryScope: Optional[
+        Literal[
+            "Tier 1-4 Full Hierarchy",
+            "Team + Agent Scoped",
+            "Ephemeral Sandbox Only",
+        ]
+    ] = None
+    agentId: Optional[str] = None
+    agent_id: Optional[str] = None
+    assignedPods: Optional[List[str]] = None
+    status: Optional[Literal["pending", "in_progress", "completed", "failed"]] = None
+    progress: Optional[int] = None
+    subtasks: Optional[List[OrchestratedSubtaskModel]] = None
+
+
+class ChatSendRequest(BaseModel):
+    thread_id: str = Field(..., min_length=1)
+    content: str = Field(..., min_length=1)
+    mention_agent_ids: Optional[List[str]] = None
+    organization_id: str = Field(default=studio_store.DEFAULT_ORG_ID)
+
+
+# ---------------------------------------------------------------------------
+# Internal Helpers — Env Validation, RAG Formatting, Chat Routing
+# ---------------------------------------------------------------------------
+
+_LEAKED_SECRET_PATTERNS: List[tuple[str, re.Pattern[str]]] = [
+    ("Anthropic API key (sk-ant-*)", re.compile(r"sk-ant-[A-Za-z0-9_-]*")),
+    ("GitHub personal access token (ghp_*)", re.compile(r"ghp_[A-Za-z0-9_]*")),
+    ("GitHub OAuth token (gho_*)", re.compile(r"gho_[A-Za-z0-9_]*")),
+    ("AWS Access Key ID (AKIA*)", re.compile(r"AKIA[0-9A-Z]{4,}")),
+]
+
+_DANGEROUS_RM_PATTERN = re.compile(
+    r"rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|--recursive\s+--force)"
+    r"\s+(?:--no-preserve-root\s+)?/(?:\s|$|\*|;|&&|\|)"
+)
+
+_MEMORY_FORMAT_PATTERN = re.compile(r"^(\d+(?:\.\d+)?)(Gi|Mi)$")
+
+
+def _compute_initials(name: str) -> str:
+    parts = [p for p in name.strip().split() if p]
+    if not parts:
+        return "HC"
+    return "".join(p[0].upper() for p in parts[:2])
+
+
+def _validate_env_config(env_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Run server-side security, runtime, resource, and memory checks on an agent envConfig."""
+    checks: List[Dict[str, str]] = []
+
+    # 1. Setup script shebang, set -e safety, and dangerous rm -rf / check
+    script = str(env_cfg.get("setupScript") or "")
+    first_line = script.strip().splitlines()[0].strip() if script.strip() else ""
+    has_shebang = first_line in ("#!/bin/bash", "#!/usr/bin/env bash")
+    has_set_e = bool(re.search(r"^\s*set\s+-[a-zA-Z]*e", script, re.MULTILINE))
+    has_dangerous_rm = bool(_DANGEROUS_RM_PATTERN.search(script))
+
+    if has_dangerous_rm:
+        checks.append(
+            {
+                "id": "setup_script_safety",
+                "label": "Setup Script Safety & Shebang",
+                "status": "fail",
+                "detail": "Dangerous destructive command (`rm -rf /`) detected in setupScript.",
+            }
+        )
+    elif not has_shebang:
+        checks.append(
+            {
+                "id": "setup_script_safety",
+                "label": "Setup Script Safety & Shebang",
+                "status": "fail",
+                "detail": "setupScript must start with `#!/bin/bash` or `#!/usr/bin/env bash`.",
+            }
+        )
+    elif not has_set_e:
+        checks.append(
+            {
+                "id": "setup_script_safety",
+                "label": "Setup Script Safety & Shebang",
+                "status": "warn",
+                "detail": "setupScript has valid bash shebang but is missing `set -e` fail-fast safety.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "setup_script_safety",
+                "label": "Setup Script Safety & Shebang",
+                "status": "pass",
+                "detail": "Valid bash shebang, `set -e` fail-fast enabled, no dangerous rm commands.",
+            }
+        )
+
+    # 2. Dockerfile overlay rootless USER agent check
+    dockerfile = str(env_cfg.get("dockerfileOverlay") or "")
+    has_rootless_user = bool(re.search(r"^\s*USER\s+agent\b", dockerfile, re.MULTILINE))
+    if has_rootless_user:
+        checks.append(
+            {
+                "id": "dockerfile_rootless_user",
+                "label": "Rootless Container User (USER agent)",
+                "status": "pass",
+                "detail": "dockerfileOverlay explicitly switches execution to rootless `USER agent`.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "dockerfile_rootless_user",
+                "label": "Rootless Container User (USER agent)",
+                "status": "warn",
+                "detail": "dockerfileOverlay should include `USER agent` to enforce rootless container execution.",
+            }
+        )
+
+    # 3. FuzeKeys opaque secretRefs & no hardcoded API keys in envVars
+    secret_bindings = env_cfg.get("secretBindings") or []
+    invalid_refs = [
+        str(b.get("keyName") or "UNKNOWN")
+        for b in secret_bindings
+        if isinstance(b, dict)
+        and not str(b.get("secretRef") or "").startswith("fk_sec_")
+    ]
+    if invalid_refs:
+        checks.append(
+            {
+                "id": "fuzekeys_secret_refs",
+                "label": "FuzeKeys Opaque Secret References",
+                "status": "fail",
+                "detail": (
+                    f"Non-opaque secretRef detected for binding(s): {', '.join(invalid_refs)}. "
+                    "All secretRefs must start with `fk_sec_`."
+                ),
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "fuzekeys_secret_refs",
+                "label": "FuzeKeys Opaque Secret References",
+                "status": "pass",
+                "detail": f"All {len(secret_bindings)} secret binding(s) use opaque `fk_sec_*` vault references.",
+            }
+        )
+
+    env_vars = env_cfg.get("envVars") or {}
+    leaked_findings: List[str] = []
+    if isinstance(env_vars, dict):
+        for env_key, env_val in env_vars.items():
+            val_str = str(env_val or "")
+            for pattern_label, regex in _LEAKED_SECRET_PATTERNS:
+                if regex.search(val_str):
+                    leaked_findings.append(f"{env_key} ({pattern_label})")
+                    break
+
+    if leaked_findings:
+        checks.append(
+            {
+                "id": "env_vars_secret_leak",
+                "label": "Plaintext Secret Leak Scan (envVars)",
+                "status": "fail",
+                "detail": (
+                    "Hardcoded credential detected in envVars: "
+                    f"{', '.join(leaked_findings)}. Move secrets to FuzeKeys secretBindings."
+                ),
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "env_vars_secret_leak",
+                "label": "Plaintext Secret Leak Scan (envVars)",
+                "status": "pass",
+                "detail": f"Scanned {len(env_vars)} environment variable(s); zero hardcoded credentials found.",
+            }
+        )
+
+    # 4. Resource bounds (CPU, memory format, timeout)
+    resource_errors: List[str] = []
+    cpu_raw = env_cfg.get("cpuLimit", "2.0")
+    try:
+        cpu_val = float(str(cpu_raw))
+        if not (0.25 <= cpu_val <= 16.0):
+            resource_errors.append(
+                f"cpuLimit={cpu_val} outside allowed range [0.25, 16]"
+            )
+    except (ValueError, TypeError):
+        resource_errors.append(f"cpuLimit='{cpu_raw}' is not a valid numeric value")
+
+    mem_raw = str(env_cfg.get("memoryLimit") or "")
+    mem_match = _MEMORY_FORMAT_PATTERN.match(mem_raw.strip())
+    if not mem_match or float(mem_match.group(1)) <= 0:
+        resource_errors.append(
+            f"memoryLimit='{mem_raw}' must match positive Gi/Mi format (e.g. 4Gi, 512Mi)"
+        )
+
+    timeout_raw = env_cfg.get("timeoutSeconds", 1800)
+    try:
+        timeout_val = int(timeout_raw)
+        if not (60 <= timeout_val <= 14400):
+            resource_errors.append(
+                f"timeoutSeconds={timeout_val} outside allowed range [60, 14400]"
+            )
+    except (ValueError, TypeError):
+        resource_errors.append(
+            f"timeoutSeconds='{timeout_raw}' must be an integer between 60 and 14400"
+        )
+
+    if resource_errors:
+        checks.append(
+            {
+                "id": "resource_bounds",
+                "label": "Sandbox Resource & TTL Bounds",
+                "status": "fail",
+                "detail": "; ".join(resource_errors),
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "resource_bounds",
+                "label": "Sandbox Resource & TTL Bounds",
+                "status": "pass",
+                "detail": (
+                    f"CPU {cpu_raw} vCPU, Memory {mem_raw}, Timeout {timeout_raw}s "
+                    "within cluster guardrails."
+                ),
+            }
+        )
+
+    # 5. Active memory tier & RRF token budget
+    memory_cfg = env_cfg.get("memory") or {}
+    budget_raw = memory_cfg.get("rrfTokenBudget", 4000)
+    has_active_tier = bool(
+        memory_cfg.get("orgBrainEnabled")
+        or memory_cfg.get("crossFunctionalBrainId")
+        or memory_cfg.get("teamBrainId")
+        or memory_cfg.get("agentPersonaBrainId")
+        or memory_cfg.get("ephemeralSessionEnabled")
+    )
+
+    try:
+        budget_val = int(budget_raw)
+        budget_valid = 500 <= budget_val <= 16000
+    except (ValueError, TypeError):
+        budget_val = -1
+        budget_valid = False
+
+    if not budget_valid:
+        checks.append(
+            {
+                "id": "memory_rrf_budget",
+                "label": "4-Tier Memory & RRF Token Budget",
+                "status": "fail",
+                "detail": (
+                    f"rrfTokenBudget={budget_raw} is outside allowed range [500, 16000]."
+                ),
+            }
+        )
+    elif not has_active_tier:
+        checks.append(
+            {
+                "id": "memory_rrf_budget",
+                "label": "4-Tier Memory & RRF Token Budget",
+                "status": "warn",
+                "detail": "No memory brain tier is enabled; agent will run without hierarchical RAG context.",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "memory_rrf_budget",
+                "label": "4-Tier Memory & RRF Token Budget",
+                "status": "pass",
+                "detail": f"Active hierarchical memory tiers configured with RRF budget {budget_val} tokens.",
+            }
+        )
+
+    passed = sum(1 for c in checks if c["status"] == "pass")
+    warnings = sum(1 for c in checks if c["status"] == "warn")
+    errors = sum(1 for c in checks if c["status"] == "fail")
+
+    return {
+        "valid": errors == 0,
+        "passed": passed,
+        "warnings": warnings,
+        "errors": errors,
+        "checks": checks,
+    }
+
+
+def _describe_brain_tier(brain_id: str, scope: Optional[str] = None) -> str:
+    if scope == "organization" or "org_global" in brain_id:
+        return "Tier 1 Org Global"
+    if scope == "cross_functional" or "cross_" in brain_id:
+        domain = brain_id.replace("brain_cross_", "").replace("_", " ").capitalize()
+        return f"Tier 2 Cross · {domain}"
+    if scope == "team" or "team_" in brain_id:
+        team = brain_id.replace("brain_team_", "").replace("_", " ").capitalize()
+        return f"Tier 3 Team {team}"
+    persona = brain_id.replace("brain_agent_", "").replace("_", " ")
+    return f"Tier 4 Persona · {persona}"
+
+
+def _format_rag_citations(
+    rag_result: Dict[str, Any], fallback_brain_ids: Optional[List[str]] = None
+) -> List[Dict[str, Any]]:
+    citations: List[Dict[str, Any]] = []
+    for src in rag_result.get("sources") or []:
+        bid = str(src.get("brain_id") or "brain_org_global")
+        scope = src.get("scope")
+        score = float(src.get("score") or 0.85)
+        citations.append(
+            {
+                "brainId": bid,
+                "tierLabel": _describe_brain_tier(bid, scope),
+                "score": round(score, 2),
+                "title": src.get("title") or bid,
+                "scope": scope or "general",
+            }
+        )
+
+    if not citations and fallback_brain_ids:
+        for idx, bid in enumerate(fallback_brain_ids[:3]):
+            citations.append(
+                {
+                    "brainId": bid,
+                    "tierLabel": _describe_brain_tier(bid),
+                    "score": round(max(0.75, 0.94 - idx * 0.04), 2),
+                    "title": _describe_brain_tier(bid),
+                    "scope": "hierarchy",
+                }
+            )
+    return citations
+
+
+def _mention_handle(agent: Dict[str, Any]) -> str:
+    name = re.sub(r"[^a-z0-9]", "", str(agent.get("humanName") or agent["id"]).lower())
+    return f"@{name or agent['id']}"
+
+
+def _resolve_target_agents(
+    content: str,
+    agents: List[Dict[str, Any]],
+    explicit_ids: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Resolve delegated agents from explicit IDs, @mentions, or domain keywords."""
+    selected: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    by_id = {a["id"]: a for a in agents}
+
+    # 1. Explicit mention_agent_ids from UI autocomplete
+    for aid in explicit_ids or []:
+        if aid in by_id and aid not in seen:
+            selected.append(by_id[aid])
+            seen.add(aid)
+
+    # 2. Inline @mentions in prompt text
+    mentions = [m.lower() for m in re.findall(r"@([a-zA-Z0-9_-]+)", content)]
+    for token in mentions:
+        for agent in agents:
+            if agent["id"] in seen:
+                continue
+            handle = re.sub(r"[^a-z0-9]", "", str(agent.get("humanName") or "").lower())
+            first_word = (
+                str(agent.get("humanName") or "").strip().split()[0].lower()
+                if agent.get("humanName")
+                else ""
+            )
+            if token in (agent["id"].lower(), handle, first_word):
+                selected.append(agent)
+                seen.add(agent["id"])
+
+    if selected:
+        return selected
+
+    # 3. Domain keyword inference
+    lower = content.lower()
+    domain_keywords = {
+        "backend": (
+            "api",
+            "backend",
+            "python",
+            "fastapi",
+            "postgres",
+            "pgvector",
+            "database",
+            "sql",
+            "rag",
+            "endpoint",
+        ),
+        "frontend": (
+            "ui",
+            "frontend",
+            "react",
+            "css",
+            "token",
+            "layout",
+            "component",
+            "vite",
+            "design",
+            "page",
+        ),
+        "devops": (
+            "k8s",
+            "kubernetes",
+            "docker",
+            "helm",
+            "argocd",
+            "deploy",
+            "sandbox",
+            "secret",
+            "fuzekeys",
+            "ci",
+        ),
+        "qa": (
+            "test",
+            "qa",
+            "pytest",
+            "playwright",
+            "e2e",
+            "regression",
+            "audit",
+            "verify",
+            "contract",
+        ),
+    }
+    matched_domains = {
+        domain
+        for domain, kws in domain_keywords.items()
+        if any(kw in lower for kw in kws)
+    }
+    for agent in agents:
+        if agent.get("functionalDomain") in matched_domains and agent["id"] not in seen:
+            selected.append(agent)
+            seen.add(agent["id"])
+
+    if not selected and agents:
+        # Default cross-functional pair (first two specialists)
+        selected = agents[: min(2, len(agents))]
+    return selected
+
+
+def _build_timezone_reply(
+    content: str, agent: Dict[str, Any]
+) -> Optional[tuple[str, Dict[str, Any]]]:
+    """Answer real-time clock / timezone queries accurately using ZoneInfo."""
+    lower = content.lower()
+    is_time_query = any(
+        phrase in lower
+        for phrase in (
+            "what time",
+            "current time",
+            "time is it",
+            "time in ",
+            "clock",
+            "timestamp",
+        )
+    )
+    if not is_time_query:
+        return None
+
+    now_utc = datetime.now(timezone.utc)
+    now_la = now_utc.astimezone(ZoneInfo("America/Los_Angeles"))
+    la_str = now_la.strftime("%I:%M:%S %p %Z (%A, %b %d, %Y)")
+    utc_str = now_utc.strftime("%H:%M:%S UTC (%A, %b %d, %Y)")
+
+    wants_la = any(
+        k in lower for k in ("los angeles", "pacific", "pst", "pdt", "california", "la")
+    )
+    wants_utc = "utc" in lower or "gmt" in lower
+
+    if wants_la and not wants_utc:
+        reply = (
+            f"The current time in **Los Angeles (America/Los_Angeles)** is **{la_str}** "
+            f"(UTC reference: `{utc_str}`)."
+        )
+    elif wants_utc and not wants_la:
+        reply = (
+            f"The current **UTC** time is **{utc_str}** "
+            f"(America/Los_Angeles: `{la_str}`)."
+        )
+    else:
+        reply = (
+            f"Live cluster clock — **Los Angeles (`America/Los_Angeles`)**: **{la_str}** | "
+            f"**UTC**: **{utc_str}**."
+        )
+
+    tool_call = {
+        "id": studio_store.generate_id("tc"),
+        "toolName": "system_clock",
+        "command": "date --tz=America/Los_Angeles && date -u",
+        "durationMs": 4,
+        "status": "success",
+        "output": f"America/Los_Angeles: {la_str}\nUTC: {utc_str}",
+    }
+    return reply, tool_call
+
+
+async def _maybe_anthropic_completion(
+    agent: Dict[str, Any],
+    content: str,
+    rag_context: str,
+) -> Optional[str]:
+    """Use live Anthropic SDK only when a real non-test key is configured outside test mode."""
+    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None:
+        return None
+    if os.getenv("TESTING") == "1":
+        return None
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key or not api_key.startswith("sk-ant-") or "test" in api_key.lower():
+        return None
+
+    try:
+        env_cfg = agent.get("envConfig") or {}
+        system_prompt = env_cfg.get("systemPrompt") or (
+            f"You are {agent.get('humanName', agent['id'])}, "
+            f"{agent.get('roleTitle', 'AI Specialist')} in FuzeAgent Studio."
+        )
+        if rag_context:
+            system_prompt = f"{system_prompt}\n\nRelevant 4-Tier Brain Context:\n{rag_context[:3000]}"
+        client = AsyncAnthropic(api_key=api_key, timeout=15.0)
+        resp = await client.messages.create(
+            model=agent.get("model") or "claude-sonnet-4-20250514",
+            max_tokens=512,
+            temperature=float(env_cfg.get("temperature", 0.2)),
+            system=system_prompt,
+            messages=[{"role": "user", "content": content}],
+        )
+        text_blocks = [
+            getattr(b, "text", "")
+            for b in resp.content
+            if getattr(b, "type", "") == "text"
+        ]
+        joined = "\n".join(t for t in text_blocks if t).strip()
+        return joined or None
+    except Exception as exc:
+        logger.warning(
+            "Anthropic completion fallback triggered (%s)", type(exc).__name__
+        )
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 1. Bootstrap Endpoint
+# ---------------------------------------------------------------------------
+
+
+@router.get("/bootstrap", summary="Bootstrap Full Studio 3.0 State")
+async def get_studio_bootstrap(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.bootstrap_studio(organization_id=organization_id)
+
+
+# ---------------------------------------------------------------------------
+# 2. Human Counterparts CRUD
+# ---------------------------------------------------------------------------
+
+
+@router.get("/humans", summary="List Human Counterparts")
+async def list_humans(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_humans(organization_id=organization_id)
+
+
+@router.post("/humans", summary="Create Human Counterpart")
+async def create_human(
+    payload: HumanCounterpartModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    data = payload.model_dump()
+    if not data.get("initials"):
+        data["initials"] = _compute_initials(data["name"])
+    return await studio_store.upsert_human(data, organization_id=organization_id)
+
+
+@router.put("/humans/{human_id}", summary="Update Human Counterpart")
+async def update_human(
+    human_id: str,
+    payload: HumanCounterpartModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    data = payload.model_dump()
+    data["id"] = human_id
+    if not data.get("initials"):
+        data["initials"] = _compute_initials(data["name"])
+    return await studio_store.upsert_human(data, organization_id=organization_id)
+
+
+@router.delete("/humans/{human_id}", summary="Delete Human Counterpart")
+async def delete_human(
+    human_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    deleted = await studio_store.delete_human(human_id, organization_id=organization_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Human '{human_id}' not found")
+    return {"status": "deleted", "id": human_id}
+
+
+# ---------------------------------------------------------------------------
+# 3. Squads CRUD
+# ---------------------------------------------------------------------------
+
+
+@router.get("/squads", summary="List Studio Squads")
+async def list_squads(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_squads(organization_id=organization_id)
+
+
+@router.post("/squads", summary="Create Studio Squad")
+async def create_squad(
+    payload: StudioSquadModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.upsert_squad(
+        payload.model_dump(), organization_id=organization_id
+    )
+
+
+@router.put("/squads/{squad_id}", summary="Update Studio Squad")
+async def update_squad(
+    squad_id: str,
+    payload: StudioSquadModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    data = payload.model_dump()
+    data["id"] = squad_id
+    return await studio_store.upsert_squad(data, organization_id=organization_id)
+
+
+@router.delete("/squads/{squad_id}", summary="Delete Studio Squad")
+async def delete_squad(
+    squad_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    deleted = await studio_store.delete_squad(squad_id, organization_id=organization_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Squad '{squad_id}' not found")
+    return {"status": "deleted", "id": squad_id}
+
+
+# ---------------------------------------------------------------------------
+# 4. Agents CRUD, Environment Setup, Validation & Sandbox Apply
+# ---------------------------------------------------------------------------
+
+
+@router.get("/agents", summary="List Studio Agents")
+async def list_agents(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_agents(organization_id=organization_id)
+
+
+@router.post("/agents", summary="Create Studio Agent")
+async def create_agent(
+    payload: StudioAgentModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.upsert_agent(
+        payload.model_dump(exclude_none=True), organization_id=organization_id
+    )
+
+
+@router.get("/agents/{agent_id}", summary="Get Studio Agent")
+async def get_agent(
+    agent_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+    return agent
+
+
+@router.put("/agents/{agent_id}", summary="Update Studio Agent")
+async def update_agent(
+    agent_id: str,
+    payload: StudioAgentModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    data = payload.model_dump(exclude_none=True)
+    data["id"] = agent_id
+    return await studio_store.upsert_agent(data, organization_id=organization_id)
+
+
+@router.delete("/agents/{agent_id}", summary="Delete Studio Agent")
+async def delete_agent(
+    agent_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    deleted = await studio_store.delete_agent(agent_id, organization_id=organization_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+    return {"status": "deleted", "id": agent_id}
+
+
+@router.get("/agents/{agent_id}/env", summary="Get Agent Environment Configuration")
+async def get_agent_env(
+    agent_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+    return {
+        "agentId": agent_id,
+        "humanCounterpartId": agent.get("humanCounterpartId"),
+        "imageTag": agent.get("imageTag"),
+        "model": agent.get("model"),
+        "mountedBrainIds": agent.get("mountedBrainIds", []),
+        "tools": agent.get("tools", []),
+        "skills": agent.get("skills", []),
+        "envConfig": agent.get("envConfig", {}),
+    }
+
+
+@router.put("/agents/{agent_id}/env", summary="Update Agent Environment Configuration")
+async def update_agent_env(
+    agent_id: str,
+    payload: AgentEnvUpdateRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    updated = await studio_store.update_agent_env(
+        agent_id=agent_id,
+        env_update=payload.model_dump(exclude_none=True),
+        organization_id=organization_id,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+    return updated
+
+
+@router.post(
+    "/agents/{agent_id}/env/validate",
+    summary="Validate Agent Environment Configuration",
+)
+async def validate_agent_env(
+    agent_id: str,
+    payload: Optional[AgentEnvUpdateRequest] = Body(default=None),
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+
+    env_cfg = dict(agent.get("envConfig") or {})
+    if payload is not None:
+        raw = payload.model_dump(exclude_none=True)
+        patch = raw.get("envConfig") if isinstance(raw.get("envConfig"), dict) else raw
+        for k, v in patch.items():
+            if k == "memory" and isinstance(v, dict):
+                merged_mem = dict(env_cfg.get("memory") or {})
+                merged_mem.update(v)
+                env_cfg["memory"] = merged_mem
+            else:
+                env_cfg[k] = v
+
+    return _validate_env_config(env_cfg)
+
+
+@router.post(
+    "/agents/{agent_id}/sandbox/apply",
+    summary="Persist Env Config, Resolve FuzeKeys Secrets & Apply Live Sandbox",
+)
+async def apply_agent_sandbox(
+    agent_id: str,
+    payload: Optional[SandboxApplyRequest] = Body(default=None),
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    org_id = (
+        payload.organization_id
+        if payload and payload.organization_id
+        else organization_id
+    )
+    agent = await studio_store.get_agent(agent_id, organization_id=org_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+
+    # 1. Persist envConfig updates if provided in body
+    if payload is not None:
+        patch_data = payload.model_dump(exclude_none=True)
+        patch_data.pop("organization_id", None)
+        if patch_data:
+            updated = await studio_store.update_agent_env(
+                agent_id=agent_id,
+                env_update=patch_data,
+                organization_id=org_id,
+            )
+            if updated:
+                agent = updated
+
+    env_cfg = agent.get("envConfig") or {}
+    timeout = int(env_cfg.get("timeoutSeconds") or 1800)
+    cpu_limit = str(env_cfg.get("cpuLimit") or "2.0")
+    memory_limit = str(env_cfg.get("memoryLimit") or "4Gi")
+    image_uri = str(
+        env_cfg.get("imageUri")
+        or agent.get("imageTag")
+        or "ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest"
+    )
+    template_id = str(env_cfg.get("imageTemplateId") or agent_id)
+    net_isolation = str(env_cfg.get("networkIsolation") or "outbound-only")
+    setup_script = env_cfg.get("setupScript")
+    plain_env = dict(env_cfg.get("envVars") or {})
+    secret_bindings = list(env_cfg.get("secretBindings") or [])
+
+    # 2. Resolve FuzeKeys secrets (fail closed on live cluster; defer cleanly in offline sim)
+    secrets_mode = "resolved"
+    resolved_secrets: Dict[str, str] = {}
+    if secret_bindings:
+        try:
+            resolved_secrets = await fuzekeys_resolver.resolve_secrets(
+                secret_bindings=secret_bindings,
+                org_id=org_id,
+            )
+        except Exception:
+            if getattr(k8s_sandbox_driver, "k8s_core_api", None) is not None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Required sandbox credentials could not be resolved from FuzeKeys vault.",
+                )
+            secrets_mode = "deferred-vault"
+            resolved_secrets = {}
+
+    # 3. Spawn sandbox pod via KubernetesSandboxDriver
+    k8s_res = await k8s_sandbox_driver.spawn_sandbox_pod(
+        template_id=template_id,
+        image=image_uri,
+        env_vars=plain_env,
+        secrets=resolved_secrets or None,
+        setup_script=setup_script,
+        network_isolation=net_isolation,
+        timeout_seconds=timeout,
+        cpu_limit=cpu_limit,
+        memory_limit=memory_limit,
+        agent_id=agent_id,
+    )
+
+    pod_name = k8s_res["podName"]
+    secret_name = k8s_res.get("secretName")
+    netpol_name = k8s_res.get("networkPolicyName")
+    logs = [
+        f"[STUDIO] Applying env configuration for {agent.get('humanName', agent_id)} ({agent_id})",
+        f"[K8S] Pod {pod_name} scheduled in namespace {k8s_res.get('namespace', 'fuzeagent')}",
+        f"[INIT] Booting container image {image_uri}",
+        f"[SANDBOX] Configured {timeout}s TTL ({cpu_limit} vCPU, {memory_limit}, {net_isolation})",
+    ]
+    if secret_name:
+        logs.append(
+            f"[SECRETS] Mounted ephemeral Secret {secret_name} ({len(resolved_secrets)} resolved key(s))"
+        )
+    elif secret_bindings:
+        logs.append(
+            f"[SECRETS] {len(secret_bindings)} FuzeKeys binding(s) queued ({secrets_mode})"
+        )
+    if netpol_name:
+        logs.append(f"[NETPOL] Enforced NetworkPolicy {netpol_name}")
+
+    new_sbx = {
+        "id": k8s_res["id"],
+        "agentId": agent_id,
+        "name": f"{agent.get('humanName', agent_id)} ({agent.get('roleTitle', agent_id)})",
+        "templateId": template_id,
+        "image": image_uri,
+        "status": "running",
+        "podName": pod_name,
+        "secretName": secret_name,
+        "secretsMode": secrets_mode,
+        "networkPolicyName": netpol_name,
+        "networkIsolation": net_isolation,
+        "startedAt": k8s_res["startedAt"],
+        "timeoutSeconds": timeout,
+        "secondsRemaining": timeout,
+        "cpuUsage": f"0.2 / {cpu_limit}",
+        "memUsage": f"512Mi / {memory_limit}",
+        "currentTask": agent.get("currentTask") or "Sandbox ready for tasks",
+        "logs": logs,
+    }
+
+    # 4. Register in shared ACTIVE_SANDBOXES registry
+    ACTIVE_SANDBOXES.insert(0, new_sbx)
+
+    # 5. Update agent metrics & status
+    metrics = dict(agent.get("metrics") or {})
+    metrics["sandboxCpu"] = f"0.2 / {cpu_limit} vCPU"
+    metrics["sandboxMem"] = f"512Mi / {memory_limit}"
+    metrics["ttlRemainingMin"] = max(1, timeout // 60)
+    agent["metrics"] = metrics
+    agent["status"] = "active"
+    updated_agent = await studio_store.upsert_agent(agent, organization_id=org_id)
+
+    return {
+        "status": "applied",
+        "sandbox": new_sbx,
+        "agent": updated_agent,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Blueprints CRUD
+# ---------------------------------------------------------------------------
+
+
+@router.get("/blueprints", summary="List Agent Blueprints")
+async def list_blueprints(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_blueprints(organization_id=organization_id)
+
+
+@router.post("/blueprints", summary="Create Agent Blueprint")
+async def create_blueprint(
+    payload: AgentBlueprintModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.upsert_blueprint(
+        payload.model_dump(exclude_none=True), organization_id=organization_id
+    )
+
+
+@router.put("/blueprints/{blueprint_id}", summary="Update Agent Blueprint")
+async def update_blueprint(
+    blueprint_id: str,
+    payload: AgentBlueprintModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    data = payload.model_dump(exclude_none=True)
+    data["id"] = blueprint_id
+    return await studio_store.upsert_blueprint(data, organization_id=organization_id)
+
+
+@router.delete("/blueprints/{blueprint_id}", summary="Delete Agent Blueprint")
+async def delete_blueprint(
+    blueprint_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    deleted = await studio_store.delete_blueprint(
+        blueprint_id, organization_id=organization_id
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=404, detail=f"Blueprint '{blueprint_id}' not found"
+        )
+    return {"status": "deleted", "id": blueprint_id}
+
+
+# ---------------------------------------------------------------------------
+# 6. Tasks CRUD (+ /api/tasks Compatibility Alias Router)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/tasks", summary="List Studio Tasks")
+async def list_studio_tasks(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    agent_id: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+):
+    return await studio_store.list_tasks(
+        organization_id=organization_id, agent_id=agent_id, status=status
+    )
+
+
+@router.post("/tasks", summary="Create Studio Task")
+async def create_studio_task(
+    payload: StudioTaskCreateRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    org_id = payload.organization_id or organization_id
+    data = payload.model_dump(exclude_none=True)
+    data.pop("organization_id", None)
+    return await studio_store.create_task(data, organization_id=org_id)
+
+
+@router.patch("/tasks/{task_id}", summary="Update Studio Task")
+async def patch_studio_task(
+    task_id: str,
+    payload: StudioTaskUpdateRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    updated = await studio_store.update_task(
+        task_id=task_id,
+        updates=payload.model_dump(exclude_none=True),
+        organization_id=organization_id,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found")
+    return updated
+
+
+@router.delete("/tasks/{task_id}", summary="Delete Studio Task")
+async def delete_studio_task(
+    task_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    deleted = await studio_store.delete_task(task_id, organization_id=organization_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Task '{task_id}' not found")
+    return {"status": "deleted", "id": task_id}
+
+
+# Compatibility alias endpoints for /apps/fuzeagent/api/tasks
+@tasks_compat_router.get("/tasks", summary="List Tasks (Compat Alias)")
+async def compat_list_tasks(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    agent_id: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+):
+    return await studio_store.list_tasks(
+        organization_id=organization_id, agent_id=agent_id, status=status
+    )
+
+
+@tasks_compat_router.post("/tasks", summary="Create Task (Compat Alias)")
+async def compat_create_task(
+    payload: StudioTaskCreateRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    org_id = payload.organization_id or organization_id
+    data = payload.model_dump(exclude_none=True)
+    data.pop("organization_id", None)
+    return await studio_store.create_task(data, organization_id=org_id)
+
+
+@tasks_compat_router.post(
+    "/agents/{agent_id}/tasks", summary="Assign Task to Agent (Compat Alias)"
+)
+async def compat_create_agent_task(
+    agent_id: str,
+    payload: StudioTaskCreateRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    org_id = payload.organization_id or organization_id
+    data = payload.model_dump(exclude_none=True)
+    data.pop("organization_id", None)
+    data["agentId"] = agent_id
+    data["agent_id"] = agent_id
+    pods = list(data.get("assignedPods") or [])
+    if agent_id not in pods:
+        pods.insert(0, agent_id)
+    data["assignedPods"] = pods
+    return await studio_store.create_task(data, organization_id=org_id)
+
+
+# ---------------------------------------------------------------------------
+# 7. Orchestrator & Agent Chat Endpoints
+# ---------------------------------------------------------------------------
+
+
+@router.get("/chat/{thread_id}/messages", summary="List Chat Thread Messages")
+async def get_chat_messages(
+    thread_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_chat_messages(
+        thread_id=thread_id, organization_id=organization_id
+    )
+
+
+@router.delete("/chat/{thread_id}/messages", summary="Clear Chat Thread Messages")
+async def delete_chat_messages(
+    thread_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    cleared = await studio_store.clear_chat_messages(
+        thread_id=thread_id, organization_id=organization_id
+    )
+    return {"status": "cleared", "thread_id": thread_id, "deleted_count": cleared}
+
+
+@router.post(
+    "/chat/send", summary="Send Message to Orchestrator or Direct Agent Thread"
+)
+async def send_chat_message(req: ChatSendRequest):
+    t0 = time.monotonic()
+    org_id = req.organization_id or studio_store.DEFAULT_ORG_ID
+    thread_id = req.thread_id.strip()
+    content = req.content.strip()
+
+    # 1. Persist user message
+    user_msg = await studio_store.append_chat_message(
+        thread_id=thread_id,
+        message={
+            "role": "user",
+            "senderName": "You",
+            "content": content,
+            "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+        },
+        organization_id=org_id,
+    )
+
+    # 2. Branch: Orchestrator multi-agent delegation vs Direct Agent chat
+    if thread_id == "orchestrator":
+        agents = await studio_store.list_agents(organization_id=org_id)
+        targets = _resolve_target_agents(content, agents, req.mention_agent_ids)
+
+        rag_result = await brain_store.get_hierarchical_context_for_agent(
+            agent_id="orchestrator",
+            query=content,
+            team_id="platform",
+            functional_domain=(
+                targets[0].get("functionalDomain") if targets else "backend"
+            ),
+            organization_id=org_id,
+            token_budget=4000,
+        )
+        rag_citations = _format_rag_citations(
+            rag_result, ["brain_org_global", "brain_team_platform"]
+        )
+
+        created_tasks: List[Dict[str, Any]] = []
+        delegations: List[Dict[str, Any]] = []
+
+        for target in targets:
+            mention = _mention_handle(target)
+            subtask_title = f"[{target.get('humanName', target['id'])}] {content[:96]}"
+            created_task = await studio_store.create_task(
+                {
+                    "title": subtask_title,
+                    "objective": content,
+                    "description": content,
+                    "priority": "HIGH",
+                    "executionMode": (
+                        "Parallel Fan-Out"
+                        if len(targets) > 1
+                        else "Sequential Pipeline"
+                    ),
+                    "memoryScope": "Tier 1-4 Full Hierarchy",
+                    "agentId": target["id"],
+                    "agent_id": target["id"],
+                    "assignedPods": [target["id"]],
+                    "status": "in_progress",
+                    "progress": 25,
+                    "subtasks": [
+                        {
+                            "podId": target["id"],
+                            "podName": f"{target.get('humanName', target['id'])} · {target.get('roleTitle', '')}",
+                            "label": content[:120],
+                            "progress": 25,
+                            "status": "executing",
+                        }
+                    ],
+                },
+                organization_id=org_id,
+            )
+            created_tasks.append(created_task)
+
+            delegation_entry = {
+                "agentId": target["id"],
+                "mention": mention,
+                "agentName": target.get("humanName", target["id"]),
+                "roleTitle": target.get("roleTitle", "AI Specialist"),
+                "task": content,
+                "taskId": created_task["id"],
+                "status": "running",
+                "progress": 25,
+            }
+            delegations.append(delegation_entry)
+
+            # Mirror delegation notice into the specialist agent's own chat thread
+            await studio_store.append_chat_message(
+                thread_id=target["id"],
+                message={
+                    "role": "orchestrator",
+                    "senderName": "FuzeAgent Orchestrator (Delegation)",
+                    "content": (
+                        f"Delegated task `{created_task['id']}` to {mention} "
+                        f"({target.get('roleTitle', target['id'])}): {content}"
+                    ),
+                    "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+                    "delegations": [delegation_entry],
+                    "citations": rag_citations,
+                    "ragCitations": rag_citations,
+                },
+                organization_id=org_id,
+            )
+
+        elapsed_ms = max(12, int((time.monotonic() - t0) * 1000))
+        mention_list = ", ".join(d["mention"] for d in delegations)
+        thought_steps = [
+            f"Retrieved {len(rag_citations)} hierarchical 4-tier RAG citation(s) across Org/Team/Cross-Functional brains",
+            f"Resolved {len(targets)} target specialist(s) for parallel execution: {mention_list or 'fleet'}",
+            f"Persisted {len(created_tasks)} orchestrated task record(s) and mirrored notices to agent threads",
+        ]
+        tool_calls = [
+            {
+                "id": studio_store.generate_id("tc"),
+                "toolName": "brain_rrf_search",
+                "command": f"brain_store.get_hierarchical_context_for_agent(query={content[:48]!r})",
+                "durationMs": max(5, elapsed_ms // 2),
+                "status": "success",
+                "output": f"Matched {len(rag_citations)} brain source(s) ({rag_result.get('total_tokens', 0)} tokens distilled)",
+            },
+            {
+                "id": studio_store.generate_id("tc"),
+                "toolName": "orchestrator_task_dispatch",
+                "command": f"dispatch_tasks(targets={[t['id'] for t in targets]})",
+                "durationMs": max(5, elapsed_ms // 2),
+                "status": "success",
+                "output": f"Created task IDs: {', '.join(t['id'] for t in created_tasks)}",
+            },
+        ]
+
+        reply_text = (
+            f"Decomposed request and dispatched **{len(created_tasks)}** subtask(s) to "
+            f"{mention_list}. Each specialist received a mirrored notice in their thread "
+            "with grounded 4-tier brain context."
+        )
+        reply_msg = await studio_store.append_chat_message(
+            thread_id="orchestrator",
+            message={
+                "role": "orchestrator",
+                "senderName": "FuzeAgent Orchestrator",
+                "content": reply_text,
+                "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+                "thought": {
+                    "summary": f"Delegated goal to {len(targets)} specialist(s) with 4-tier RAG context",
+                    "durationMs": elapsed_ms,
+                    "steps": thought_steps,
+                },
+                "thoughtSteps": thought_steps,
+                "citations": rag_citations,
+                "ragCitations": rag_citations,
+                "delegations": delegations,
+                "toolCalls": tool_calls,
+            },
+            organization_id=org_id,
+        )
+
+        return {
+            "user_message": user_msg,
+            "reply_message": reply_msg,
+            "created_tasks": created_tasks,
+            "promoted_insights": [],
+        }
+
+    # Direct agent chat thread
+    agent = await studio_store.get_agent(thread_id, organization_id=org_id)
+    if not agent:
+        raise HTTPException(
+            status_code=404, detail=f"Agent thread '{thread_id}' not found"
+        )
+
+    env_cfg = agent.get("envConfig") or {}
+    mem_cfg = env_cfg.get("memory") or {}
+    team_id = (
+        str(mem_cfg.get("teamBrainId") or "").replace("brain_team_", "") or "platform"
+    )
+    token_budget = int(mem_cfg.get("rrfTokenBudget") or 4000)
+
+    rag_result = await brain_store.get_hierarchical_context_for_agent(
+        agent_id=agent["id"],
+        query=content,
+        team_id=team_id,
+        functional_domain=agent.get("functionalDomain"),
+        organization_id=org_id,
+        token_budget=token_budget,
+    )
+    rag_citations = _format_rag_citations(
+        rag_result, agent.get("mountedBrainIds") or ["brain_org_global"]
+    )
+
+    tool_calls: List[Dict[str, Any]] = []
+    tz_answer = _build_timezone_reply(content, agent)
+    if tz_answer is not None:
+        reply_text, clock_tc = tz_answer
+        tool_calls.append(clock_tc)
+        response_mode = "live-timezone"
+    else:
+        llm_text = await _maybe_anthropic_completion(
+            agent=agent,
+            content=content,
+            rag_context=rag_result.get("context", ""),
+        )
+        if llm_text:
+            reply_text = llm_text
+            response_mode = "anthropic-live"
+        else:
+            citation_labels = ", ".join(c["tierLabel"] for c in rag_citations[:3])
+            active_tools = ", ".join(agent.get("tools", [])[:4]) or "bash_sandbox"
+            reply_text = (
+                f"**{agent.get('humanName', agent['id'])}** ({agent.get('roleTitle', 'Specialist')}) "
+                f"analyzed your request using `{agent.get('model', 'claude-sonnet-4-20250514')}` "
+                f"and grounded context from {citation_labels}.\n\n"
+                f"**Action plan for:** _{content}_\n"
+                f"- Sandbox runtime: `{agent.get('imageTag', 'claude-runner')}` (tools: `{active_tools}`)\n"
+                f"- Distilled context budget: {rag_result.get('total_tokens', 0)} / {token_budget} tokens across "
+                f"{len(rag_citations)} brain source(s).\n"
+                "- Ready to execute in sandbox or escalate destructive steps to paired human counterpart."
+            )
+            response_mode = "context-grounded"
+
+    # Promote reusable learnings via ChatMemoryPromoter
+    promoted_insights: List[Dict[str, Any]] = []
+    if chat_memory_promoter is not None and mem_cfg.get("autoPromoteChatMemory", True):
+        try:
+            promo_res = await chat_memory_promoter.digest_session_and_promote(
+                session_id=f"studio_{thread_id}_{studio_store.generate_id('s')}",
+                agent_id=agent["id"],
+                user_messages=[content],
+                agent_responses=[reply_text],
+                team_id=team_id,
+                functional_domain=agent.get("functionalDomain"),
+                organization_id=org_id,
+            )
+            if isinstance(promo_res, dict):
+                promoted_insights = list(promo_res.get("promotions") or [])
+        except Exception as exc:
+            logger.warning("Chat memory promotion skipped (%s)", type(exc).__name__)
+
+    elapsed_ms = max(8, int((time.monotonic() - t0) * 1000))
+    thought_steps = [
+        f"Queried 4-tier pgvector hierarchy for {agent['id']} ({len(rag_citations)} citations)",
+        f"Generated {response_mode} response with model {agent.get('model', 'claude-sonnet-4-20250514')}",
+        f"Evaluated continuous chat memory promotion ({len(promoted_insights)} insight(s) promoted)",
+    ]
+    tool_calls.append(
+        {
+            "id": studio_store.generate_id("tc"),
+            "toolName": "brain_rrf_search",
+            "command": f"get_hierarchical_context_for_agent(agent_id={agent['id']!r})",
+            "durationMs": elapsed_ms,
+            "status": "success",
+            "output": f"Loaded {len(rag_citations)} brain citations ({rag_result.get('total_tokens', 0)} tokens)",
+        }
+    )
+
+    reply_msg = await studio_store.append_chat_message(
+        thread_id=thread_id,
+        message={
+            "role": "assistant",
+            "senderName": f"{agent.get('humanName', agent['id'])} · {agent.get('roleTitle', 'AI Specialist')}",
+            "content": reply_text,
+            "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+            "thought": {
+                "summary": f"Grounded response for {agent.get('humanName', agent['id'])} ({response_mode})",
+                "durationMs": elapsed_ms,
+                "steps": thought_steps,
+            },
+            "thoughtSteps": thought_steps,
+            "citations": rag_citations,
+            "ragCitations": rag_citations,
+            "delegations": [],
+            "toolCalls": tool_calls,
+        },
+        organization_id=org_id,
+    )
+
+    return {
+        "user_message": user_msg,
+        "reply_message": reply_msg,
+        "created_tasks": [],
+        "promoted_insights": promoted_insights,
+    }

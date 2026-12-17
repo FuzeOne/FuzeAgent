@@ -75,6 +75,13 @@ try:
 except ImportError:
     from agent_lifecycle_router import router as agent_lifecycle_router
 
+try:
+    from .studio_router import router as studio_router
+    from .studio_router import tasks_compat_router
+except ImportError:
+    from studio_router import router as studio_router
+    from studio_router import tasks_compat_router
+
 from .agent_manager import AgentManager
 from .container_manager import ContainerConfig, ContainerStatus, container_manager
 from .context_service import ContextService
@@ -721,6 +728,9 @@ app.include_router(incident_webhook_router)
 app.include_router(incident_session_router)
 # Agent Lifecycle REST API & Streaming Session Management (A-F)
 app.include_router(agent_lifecycle_router)
+# FuzeAgent Studio 3.0 Unified Backend API (Humans, Squads, Agents, Env, Blueprints, Tasks, Chat)
+app.include_router(studio_router)
+app.include_router(tasks_compat_router)
 
 # A2A runtime tenant registration (izzywdev/FuzeAgent#203 slice 2)
 app.include_router(a2a_tenant_registration_router)

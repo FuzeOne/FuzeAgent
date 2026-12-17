@@ -41,8 +41,8 @@ import {
   X,
 } from 'lucide-react';
 import './studio.css';
-import { buildAgentAvatarSvg } from './studioTypes';
 import type { HumanCounterpart, StudioAgent, StudioSquad } from './studioTypes';
+import { AgentAvatar, SlideOverDrawer, StatusBadge, StudioModal } from './components';
 
 /* ============================================================
    Public Props & Domain Helpers
@@ -225,19 +225,6 @@ const HUMAN_COLOR_SWATCHES = [
   '#06B6D4',
 ];
 
-function buildScaledAvatarSvg(
-  humanName: string,
-  paletteIndex: number,
-  idSeed: string,
-  size: number
-): string {
-  const raw = buildAgentAvatarSvg(humanName, paletteIndex, idSeed);
-  return raw.replace(
-    'width="128" height="128"',
-    `width="${size}" height="${size}" style="display:block;width:${size}px;height:${size}px;"`
-  );
-}
-
 function shortImageTag(imageTag: string): string {
   const lastSegment = imageTag.split('/').pop() || imageTag;
   return lastSegment;
@@ -321,30 +308,6 @@ function deriveSharedBrains(
     if (diff !== 0) return diff;
     return b.mountedByAgentIds.length - a.mountedByAgentIds.length;
   });
-}
-
-function getAgentPulseClass(status: StudioAgent['status']): string {
-  switch (status) {
-    case 'executing':
-      return 'fa-pulse-dot executing';
-    case 'active':
-      return 'fa-pulse-dot online';
-    case 'standby':
-      return 'fa-pulse-dot standby';
-    case 'offline':
-      return 'fa-pulse-dot offline';
-  }
-}
-
-function getHumanPulseClass(status: HumanCounterpart['status']): string {
-  switch (status) {
-    case 'online':
-      return 'fa-pulse-dot online';
-    case 'in-review':
-      return 'fa-pulse-dot standby';
-    case 'away':
-      return 'fa-pulse-dot offline';
-  }
 }
 
 function getInitials(name: string): string {
@@ -626,20 +589,7 @@ const HumanNode = React.memo(function HumanNode({ data }: NodeProps<HumanFlowNod
             <UserCheck size={10} />
             HUMAN COUNTERPART
           </span>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              fontSize: 10.5,
-              fontWeight: 600,
-              color: 'var(--fa-text-secondary)',
-              textTransform: 'capitalize',
-            }}
-          >
-            <span className={getHumanPulseClass(human.status)} />
-            {human.status}
-          </span>
+          <StatusBadge status={human.status} size="sm" />
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
@@ -856,10 +806,6 @@ const SquadNode = React.memo(function SquadNode({ data }: NodeProps<SquadFlowNod
 
 const AgentNode = React.memo(function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   const { agent } = data;
-  const avatarMarkup = useMemo(
-    () => buildScaledAvatarSvg(agent.humanName, agent.paletteIndex, `${agent.id}_node`, 48),
-    [agent.humanName, agent.paletteIndex, agent.id]
-  );
 
   const cardStyle: React.CSSProperties = {
     width: 298,
@@ -899,20 +845,20 @@ const AgentNode = React.memo(function AgentNode({ data }: NodeProps<AgentFlowNod
       />
 
       <div style={{ padding: '12px 14px 12px' }}>
-        {/* Header with SVG Avatar & Name */}
+        {/* Header with Safe AgentAvatar & Name */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-          <div
+          <AgentAvatar
+            name={agent.humanName}
+            paletteIndex={agent.paletteIndex}
+            idSeed={`${agent.id}_node`}
+            size="md"
+            status={agent.status}
+            alt={`${agent.humanName} avatar`}
             style={{
-              width: 48,
-              height: 48,
-              borderRadius: '50%',
-              overflow: 'hidden',
-              flexShrink: 0,
               border: `2px solid ${agent.colorTheme}88`,
               background: 'var(--fa-bg-elevated)',
               boxShadow: `0 4px 12px ${agent.colorTheme}28`,
             }}
-            dangerouslySetInnerHTML={{ __html: avatarMarkup }}
           />
 
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -936,26 +882,12 @@ const AgentNode = React.memo(function AgentNode({ data }: NodeProps<AgentFlowNod
               >
                 {agent.humanName}
               </div>
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  fontSize: 10,
-                  fontWeight: 700,
-                  textTransform: 'uppercase',
-                  color:
-                    agent.status === 'executing'
-                      ? 'var(--fa-cyan)'
-                      : agent.status === 'active'
-                        ? 'var(--fa-success)'
-                        : 'var(--fa-text-muted)',
-                  flexShrink: 0,
-                }}
-              >
-                <span className={getAgentPulseClass(agent.status)} />
-                {agent.status}
-              </span>
+              <StatusBadge
+                status={agent.status}
+                label={agent.status.toUpperCase()}
+                size="sm"
+                style={{ flexShrink: 0 }}
+              />
             </div>
 
             <div
@@ -2082,64 +2014,34 @@ function AddHumanModal({ squads, agents, onClose, onCreate }: AddHumanModalProps
   };
 
   return (
-    <div
-      className="fa-cmd-backdrop"
-      style={{ alignItems: 'center', paddingTop: 0, padding: 20 }}
-      onClick={onClose}
-    >
-      <div
-        className="fa-cmd-dialog"
-        style={{ maxWidth: 540 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ height: 3, width: '100%', background: 'var(--fa-seam)' }} />
-
-        <div
-          style={{
-            padding: '16px 20px',
-            borderBottom: '1px solid var(--fa-border)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: 'var(--fa-human-soft)',
-                border: '1px solid rgba(245, 158, 11, 0.35)',
-                color: 'var(--fa-human)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <UserPlus size={17} />
-            </div>
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fa-text-primary)' }}>
-                Add Human Counterpart
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--fa-text-muted)' }}>
-                Pair a human reviewer, squad lead, or executive directly onto the live org graph
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="fa-btn fa-btn-ghost fa-btn-sm"
-            onClick={onClose}
-            aria-label="Close modal"
-          >
-            <X size={16} />
+    <StudioModal
+      open={true}
+      onClose={onClose}
+      title="Add Human Counterpart"
+      subtitle="Pair a human reviewer, squad lead, or executive directly onto the live org graph"
+      maxWidth={540}
+      footer={
+        <>
+          <button type="button" className="fa-btn" onClick={onClose}>
+            Cancel
           </button>
-        </div>
-
-        <form onSubmit={handleSubmit} style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <button
+            type="submit"
+            form="add-human-form"
+            className="fa-btn fa-btn-primary"
+            disabled={!name.trim()}
+          >
+            <UserPlus size={14} />
+            Add to Org Chart
+          </button>
+        </>
+      }
+    >
+      <form
+        id="add-human-form"
+        onSubmit={handleSubmit}
+        style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+      >
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div>
               <label
@@ -2328,49 +2230,32 @@ function AddHumanModal({ squads, agents, onClose, onCreate }: AddHumanModalProps
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--fa-text-secondary)' }}>
-                Badge Color:
-              </span>
-              {HUMAN_COLOR_SWATCHES.map((swatch) => (
-                <button
-                  key={swatch}
-                  type="button"
-                  onClick={() => setColor(swatch)}
-                  aria-label={`Select color ${swatch}`}
-                  style={{
-                    width: 20,
-                    height: 20,
-                    borderRadius: '50%',
-                    background: swatch,
-                    border:
-                      color === swatch
-                        ? '2px solid var(--fa-text-primary)'
-                        : '2px solid transparent',
-                    cursor: 'pointer',
-                  }}
-                />
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <button type="button" className="fa-btn" onClick={onClose}>
-                Cancel
-              </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--fa-text-secondary)' }}>
+              Badge Color:
+            </span>
+            {HUMAN_COLOR_SWATCHES.map((swatch) => (
               <button
-                type="submit"
-                className="fa-btn fa-btn-primary"
-                disabled={!name.trim()}
-              >
-                <UserPlus size={14} />
-                Add to Org Chart
-              </button>
-            </div>
+                key={swatch}
+                type="button"
+                onClick={() => setColor(swatch)}
+                aria-label={`Select color ${swatch}`}
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: '50%',
+                  background: swatch,
+                  border:
+                    color === swatch
+                      ? '2px solid var(--fa-text-primary)'
+                      : '2px solid transparent',
+                  cursor: 'pointer',
+                }}
+              />
+            ))}
           </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </StudioModal>
   );
 }
 
@@ -2411,15 +2296,6 @@ function InspectorDrawer({
   onAssignTask,
   onCreateAgent,
 }: InspectorDrawerProps) {
-  useEffect(() => {
-    if (!selection) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selection, onClose]);
-
   if (!selection) return null;
 
   const sectionLabelStyle: React.CSSProperties = {
@@ -2440,8 +2316,7 @@ function InspectorDrawer({
 
   let headerTitle = '';
   let headerSubtitle = '';
-  let headerBadge = '';
-  let headerAccent = 'var(--fa-seam)';
+  let headerBadgeNode: React.ReactNode = null;
   let bodyContent: React.ReactNode = null;
   let footerActions: React.ReactNode = null;
 
@@ -2453,7 +2328,11 @@ function InspectorDrawer({
 
     headerTitle = 'FuzeAgent Orchestrator';
     headerSubtitle = `${organizationName} · Central Event & Task Router`;
-    headerBadge = 'ORCHESTRATOR HUB';
+    headerBadgeNode = (
+      <span className="fa-chip accent" style={{ fontSize: 9.5, letterSpacing: '0.07em' }}>
+        ORCHESTRATOR HUB
+      </span>
+    );
 
     bodyContent = (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -2509,10 +2388,7 @@ function InspectorDrawer({
               <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--fa-text-primary)' }}>
                 WebSocket Telemetry Stream
               </span>
-              <span className="fa-chip success">
-                <span className="fa-pulse-dot online" />
-                Connected
-              </span>
+              <StatusBadge status="online" label="Connected" size="sm" />
             </div>
             <div className="fa-mono" style={{ fontSize: 11, color: 'var(--fa-text-secondary)' }}>
               Endpoint: wss://orchestrator.fuzeagent.svc/v3/stream
@@ -2651,8 +2527,11 @@ function InspectorDrawer({
 
     headerTitle = human.name;
     headerSubtitle = `${human.title} · ${human.department}`;
-    headerBadge = `HUMAN COUNTERPART · ${human.role.toUpperCase()}`;
-    headerAccent = `linear-gradient(90deg, ${human.color}, #f59e0b)`;
+    headerBadgeNode = (
+      <span className="fa-chip human" style={{ fontSize: 9.5, letterSpacing: '0.07em' }}>
+        HUMAN COUNTERPART · {human.role.toUpperCase()}
+      </span>
+    );
 
     bodyContent = (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -2676,17 +2555,7 @@ function InspectorDrawer({
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <span className={getHumanPulseClass(human.status)} />
-              <span
-                style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  textTransform: 'capitalize',
-                  color: 'var(--fa-text-primary)',
-                }}
-              >
-                {human.status}
-              </span>
+              <StatusBadge status={human.status} size="sm" />
               <span className="fa-chip human" style={{ fontSize: 10 }}>
                 {human.role.toUpperCase()}
               </span>
@@ -2851,8 +2720,11 @@ function InspectorDrawer({
 
     headerTitle = squad.name;
     headerSubtitle = squad.description;
-    headerBadge = `SQUAD · ${squad.domain.toUpperCase()}`;
-    headerAccent = squad.color;
+    headerBadgeNode = (
+      <span className="fa-chip accent" style={{ fontSize: 9.5, letterSpacing: '0.07em' }}>
+        SQUAD · {squad.domain.toUpperCase()}
+      </span>
+    );
 
     bodyContent = (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -2963,10 +2835,11 @@ function InspectorDrawer({
                       </span>
                     </div>
                   </button>
-                  <span className="fa-chip" style={{ fontSize: 10, textTransform: 'uppercase' }}>
-                    <span className={getAgentPulseClass(agent.status)} />
-                    {agent.status}
-                  </span>
+                  <StatusBadge
+                    status={agent.status}
+                    label={agent.status.toUpperCase()}
+                    size="sm"
+                  />
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--fa-text-secondary)', marginTop: 5 }}>
                   {agent.currentTask}
@@ -3029,32 +2902,31 @@ function InspectorDrawer({
 
     const pairedHuman = humans.find((h) => h.id === agent.humanCounterpartId);
     const squad = squads.find((s) => s.id === agent.squadId);
-    const drawerAvatar = buildScaledAvatarSvg(
-      agent.humanName,
-      agent.paletteIndex,
-      `${agent.id}_drawer`,
-      58
-    );
 
     headerTitle = `${agent.humanName} — ${agent.roleTitle}`;
     headerSubtitle = agent.technicalRole;
-    headerBadge = `AI AGENT · ${agent.status.toUpperCase()}`;
-    headerAccent = `linear-gradient(90deg, ${agent.colorTheme}, var(--fa-cyan))`;
+    headerBadgeNode = (
+      <StatusBadge
+        status={agent.status}
+        label={`AI AGENT · ${agent.status.toUpperCase()}`}
+        size="sm"
+      />
+    );
 
     bodyContent = (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         {/* Identity & Current Task */}
         <div style={{ ...infoBoxStyle, display: 'flex', alignItems: 'flex-start', gap: 13 }}>
-          <div
+          <AgentAvatar
+            name={agent.humanName}
+            paletteIndex={agent.paletteIndex}
+            idSeed={`${agent.id}_drawer`}
+            size="lg"
+            status={agent.status}
+            alt={`${agent.humanName} avatar`}
             style={{
-              width: 58,
-              height: 58,
-              borderRadius: '50%',
-              overflow: 'hidden',
-              flexShrink: 0,
               border: `2px solid ${agent.colorTheme}`,
             }}
-            dangerouslySetInnerHTML={{ __html: drawerAvatar }}
           />
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 12.5, color: 'var(--fa-text-secondary)', lineHeight: 1.48 }}>
@@ -3281,8 +3153,11 @@ function InspectorDrawer({
 
     headerTitle = brain.name;
     headerSubtitle = brain.id;
-    headerBadge = brain.tierLabel;
-    headerAccent = `linear-gradient(90deg, ${brain.accentColor}, var(--fa-accent))`;
+    headerBadgeNode = (
+      <span className="fa-chip cyan" style={{ fontSize: 9.5, letterSpacing: '0.07em' }}>
+        {brain.tierLabel}
+      </span>
+    );
 
     bodyContent = (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -3407,72 +3282,28 @@ function InspectorDrawer({
   }
 
   return (
-    <div className="fa-drawer-backdrop" onClick={onClose}>
-      <div className="fa-drawer" onClick={(e) => e.stopPropagation()}>
-        <div style={{ height: 3, width: '100%', background: headerAccent, flexShrink: 0 }} />
-
-        {/* Drawer Header */}
+    <SlideOverDrawer
+      open={Boolean(selection)}
+      onClose={onClose}
+      title={headerTitle}
+      subtitle={headerSubtitle}
+      badge={headerBadgeNode}
+      footer={
         <div
           style={{
-            padding: '16px 20px',
-            borderBottom: '1px solid var(--fa-border)',
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <span
-              className="fa-chip accent"
-              style={{ fontSize: 9.5, letterSpacing: '0.07em', marginBottom: 6 }}
-            >
-              {headerBadge}
-            </span>
-            <div
-              style={{
-                fontSize: 17,
-                fontWeight: 800,
-                color: 'var(--fa-text-primary)',
-                lineHeight: 1.25,
-              }}
-            >
-              {headerTitle}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--fa-text-secondary)', marginTop: 3 }}>
-              {headerSubtitle}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="fa-btn fa-btn-ghost fa-btn-sm"
-            onClick={onClose}
-            aria-label="Close inspector"
-          >
-            <X size={17} />
-          </button>
-        </div>
-
-        {/* Drawer Scroll Body */}
-        <div style={{ flex: 1, overflowY: 'auto', padding: 20 }}>{bodyContent}</div>
-
-        {/* Drawer Sticky Action Footer */}
-        <div
-          style={{
-            padding: '14px 20px',
-            borderTop: '1px solid var(--fa-border)',
-            background: 'var(--fa-bg-surface)',
             display: 'flex',
             alignItems: 'center',
             gap: 8,
             flexWrap: 'wrap',
+            width: '100%',
           }}
         >
           {footerActions}
         </div>
-      </div>
-    </div>
+      }
+    >
+      {bodyContent}
+    </SlideOverDrawer>
   );
 }
 
