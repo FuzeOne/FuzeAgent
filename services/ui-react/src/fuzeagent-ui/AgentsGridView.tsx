@@ -19,8 +19,9 @@ import {
   CheckCircle2,
   Wrench,
 } from 'lucide-react';
-import { AVATAR_PALETTES, buildAgentAvatarSvg } from './studioTypes';
+import { AVATAR_PALETTES } from './studioTypes';
 import type { HumanCounterpart, StudioAgent, StudioSquad } from './studioTypes';
+import { AgentAvatar, EmptyState, KpiCard, StatusBadge } from './components';
 import './studio.css';
 
 export interface AgentsGridViewProps {
@@ -73,41 +74,16 @@ function shortenImageTag(imageTag: string): string {
   return parts.length > 1 ? parts[parts.length - 1] : imageTag;
 }
 
-function getStatusMeta(status: StudioAgent['status']): {
-  label: string;
-  chipClass: string;
-  dotClass: string;
-  accentColor: string;
-} {
+function getStatusAccentColor(status: StudioAgent['status']): string {
   switch (status) {
     case 'executing':
-      return {
-        label: 'EXECUTING',
-        chipClass: 'fa-chip cyan',
-        dotClass: 'fa-pulse-dot executing',
-        accentColor: 'var(--fa-cyan)',
-      };
+      return 'var(--fa-cyan)';
     case 'active':
-      return {
-        label: 'ACTIVE',
-        chipClass: 'fa-chip success',
-        dotClass: 'fa-pulse-dot online',
-        accentColor: 'var(--fa-success)',
-      };
+      return 'var(--fa-success)';
     case 'standby':
-      return {
-        label: 'STANDBY',
-        chipClass: 'fa-chip warning',
-        dotClass: 'fa-pulse-dot standby',
-        accentColor: 'var(--fa-warning)',
-      };
+      return 'var(--fa-warning)';
     default:
-      return {
-        label: 'OFFLINE',
-        chipClass: 'fa-chip',
-        dotClass: 'fa-pulse-dot offline',
-        accentColor: 'var(--fa-text-muted)',
-      };
+      return 'var(--fa-text-muted)';
   }
 }
 
@@ -240,297 +216,57 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* Top Fleet KPI Strip */}
       <div className="fa-kpi-grid">
-        {/* Active Agents */}
-        <div
-          className="fa-card"
-          style={{
-            padding: '16px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-            }}
-          >
-            <span
-              style={{
-                fontSize: '11.5px',
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                color: 'var(--fa-text-muted)',
-              }}
-            >
-              Active Agents
-            </span>
-            <span
-              style={{
-                width: '30px',
-                height: '30px',
-                borderRadius: '9px',
-                background: 'var(--fa-success-soft)',
-                color: 'var(--fa-success)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Zap size={15} />
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-            <span
-              style={{
-                fontSize: '26px',
-                fontWeight: 800,
-                letterSpacing: '-0.02em',
-                color: 'var(--fa-text-primary)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {fleetKpis.activeCount}
-            </span>
-            <span
-              style={{
-                fontSize: '12.5px',
-                color: 'var(--fa-text-muted)',
-                fontWeight: 500,
-              }}
-            >
+        <KpiCard
+          label="Active Agents"
+          value={fleetKpis.activeCount}
+          icon={<Zap size={15} />}
+          accentColor="var(--fa-success)"
+          chip={
+            <span className="fa-chip" style={{ padding: '2px 7px', fontSize: '10.5px' }}>
               / {agents.length} deployed
             </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span className="fa-pulse-dot executing" />
-            <span style={{ fontSize: '12px', color: 'var(--fa-text-secondary)' }}>
-              {fleetKpis.executingCount} actively executing tasks
-            </span>
-          </div>
-        </div>
+          }
+          subtitle={`${fleetKpis.executingCount} actively executing tasks`}
+        />
 
-        {/* Running Sandboxes */}
-        <div
-          className="fa-card"
-          style={{
-            padding: '16px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-            }}
-          >
-            <span
-              style={{
-                fontSize: '11.5px',
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                color: 'var(--fa-text-muted)',
-              }}
-            >
-              Running Sandboxes
-            </span>
-            <span
-              style={{
-                width: '30px',
-                height: '30px',
-                borderRadius: '9px',
-                background: 'var(--fa-cyan-soft)',
-                color: 'var(--fa-cyan)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Container size={15} />
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-            <span
-              style={{
-                fontSize: '26px',
-                fontWeight: 800,
-                letterSpacing: '-0.02em',
-                color: 'var(--fa-text-primary)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {fleetKpis.runningSandboxes}
-            </span>
+        <KpiCard
+          label="Running Sandboxes"
+          value={fleetKpis.runningSandboxes}
+          icon={<Container size={15} />}
+          accentColor="var(--fa-cyan)"
+          chip={
             <span className="fa-chip cyan" style={{ padding: '2px 7px', fontSize: '10.5px' }}>
               Rootless K8s
             </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Clock size={12} style={{ color: 'var(--fa-text-muted)' }} />
-            <span style={{ fontSize: '12px', color: 'var(--fa-text-secondary)' }}>
-              Avg TTL remaining: <strong style={{ color: 'var(--fa-text-primary)' }}>{fleetKpis.avgTtl}m</strong>
-            </span>
-          </div>
-        </div>
+          }
+          subtitle={`Avg TTL remaining: ${fleetKpis.avgTtl}m`}
+        />
 
-        {/* Paired Human Counterparts */}
-        <div
-          className="fa-card"
-          style={{
-            padding: '16px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-            }}
-          >
-            <span
-              style={{
-                fontSize: '11.5px',
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                color: 'var(--fa-text-muted)',
-              }}
-            >
-              Paired Humans
-            </span>
-            <span
-              style={{
-                width: '30px',
-                height: '30px',
-                borderRadius: '9px',
-                background: 'var(--fa-human-soft)',
-                color: 'var(--fa-human)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Users size={15} />
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-            <span
-              style={{
-                fontSize: '26px',
-                fontWeight: 800,
-                letterSpacing: '-0.02em',
-                color: 'var(--fa-text-primary)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {fleetKpis.pairedHumansCount}
-            </span>
-            <span
-              style={{
-                fontSize: '12.5px',
-                color: 'var(--fa-text-muted)',
-                fontWeight: 500,
-              }}
-            >
+        <KpiCard
+          label="Paired Humans"
+          value={fleetKpis.pairedHumansCount}
+          icon={<Users size={15} />}
+          accentColor="var(--fa-human)"
+          chip={
+            <span className="fa-chip human" style={{ padding: '2px 7px', fontSize: '10.5px' }}>
               of {humans.length} reviewers
             </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span
-              style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                background: 'var(--fa-human)',
-                display: 'inline-block',
-              }}
-            />
-            <span style={{ fontSize: '12px', color: 'var(--fa-text-secondary)' }}>
-              Human-in-the-loop escalation active
-            </span>
-          </div>
-        </div>
+          }
+          subtitle="Human-in-the-loop escalation active"
+        />
 
-        {/* Tasks Completed & Tokens Today */}
-        <div
-          className="fa-card"
-          style={{
-            padding: '16px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '10px',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-            }}
-          >
-            <span
-              style={{
-                fontSize: '11.5px',
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                color: 'var(--fa-text-muted)',
-              }}
-            >
-              Tasks &amp; Tokens Today
-            </span>
-            <span
-              style={{
-                width: '30px',
-                height: '30px',
-                borderRadius: '9px',
-                background: 'var(--fa-accent-soft)',
-                color: 'var(--fa-accent)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <CheckCircle2 size={15} />
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
-            <span
-              style={{
-                fontSize: '26px',
-                fontWeight: 800,
-                letterSpacing: '-0.02em',
-                color: 'var(--fa-text-primary)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
-              {fleetKpis.totalCompleted}
-            </span>
+        <KpiCard
+          label="Tasks & Tokens Today"
+          value={fleetKpis.totalCompleted}
+          icon={<CheckCircle2 size={15} />}
+          accentColor="var(--fa-accent)"
+          chip={
             <span className="fa-chip accent fa-mono" style={{ padding: '2px 8px' }}>
               {fleetKpis.formattedTokens} tok
             </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Sparkles size={12} style={{ color: 'var(--fa-accent)' }} />
-            <span style={{ fontSize: '12px', color: 'var(--fa-text-secondary)' }}>
-              {fleetKpis.totalActiveTasks} in-flight across {squads.length} squads
-            </span>
-          </div>
-        </div>
+          }
+          subtitle={`${fleetKpis.totalActiveTasks} in-flight across ${squads.length} squads`}
+        />
       </div>
 
       {/* Filter & Search Toolbar */}
@@ -746,47 +482,15 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
       {/* Empty State */}
       {filteredAgents.length === 0 ? (
-        <div
-          className="fa-card"
-          style={{
-            padding: '48px 24px',
-            textAlign: 'center',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '12px',
-          }}
-        >
-          <div
-            style={{
-              width: '48px',
-              height: '48px',
-              borderRadius: '14px',
-              background: 'var(--fa-bg-elevated)',
-              border: '1px solid var(--fa-border)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--fa-text-muted)',
-            }}
-          >
-            <Search size={22} />
-          </div>
-          <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--fa-text-primary)' }}>
-            No matching agents in fleet
-          </div>
-          <div
-            style={{
-              fontSize: '13px',
-              color: 'var(--fa-text-secondary)',
-              maxWidth: '420px',
-            }}
-          >
-            Try adjusting your search query, squad filter, or status filter — or deploy a new agent
-            from a verified blueprint.
-          </div>
-          <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
-            {hasActiveFilters && (
+        <EmptyState
+          icon={<Search size={22} />}
+          title="No matching agents in fleet"
+          description="Try adjusting your search query, squad filter, or status filter — or deploy a new agent from a verified blueprint."
+          actionLabel="Deploy New Agent"
+          actionIcon={<Plus size={14} />}
+          onAction={onCreateAgent}
+          secondaryAction={
+            hasActiveFilters ? (
               <button
                 type="button"
                 className="fa-btn"
@@ -798,31 +502,17 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
               >
                 Clear Filters
               </button>
-            )}
-            <button
-              type="button"
-              className="fa-btn fa-btn-primary"
-              onClick={onCreateAgent}
-            >
-              <Plus size={14} />
-              <span>Deploy New Agent</span>
-            </button>
-          </div>
-        </div>
+            ) : undefined
+          }
+        />
       ) : (
         /* Flagship Agent Grid Cards */
         <div className="fa-grid-cards-lg">
           {filteredAgents.map((agent) => {
             const pairedHuman = humanMap.get(agent.humanCounterpartId);
             const squad = squadMap.get(agent.squadId);
-            const statusMeta = getStatusMeta(agent.status);
+            const statusAccentColor = getStatusAccentColor(agent.status);
             const palette = AVATAR_PALETTES[agent.paletteIndex % AVATAR_PALETTES.length];
-            const avatarSvg = buildAgentAvatarSvg(
-              agent.humanName,
-              agent.paletteIndex,
-              agent.id
-            );
-            const avatarDataUri = `data:image/svg+xml;utf8,${encodeURIComponent(avatarSvg)}`;
 
             const combinedCapabilities = [
               ...agent.skills.map((s) => ({
@@ -885,16 +575,14 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                         minWidth: 0,
                       }}
                     >
-                      <img
-                        src={avatarDataUri}
+                      <AgentAvatar
+                        name={agent.humanName}
+                        paletteIndex={agent.paletteIndex}
+                        idSeed={agent.id}
+                        size="lg"
+                        status={agent.status}
                         alt={`${agent.humanName} persona avatar`}
-                        width={52}
-                        height={52}
                         style={{
-                          width: '52px',
-                          height: '52px',
-                          borderRadius: '50%',
-                          flexShrink: 0,
                           boxShadow: `0 4px 14px ${agent.colorTheme}33`,
                         }}
                       />
@@ -966,10 +654,11 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                       </div>
                     </div>
 
-                    <span className={statusMeta.chipClass} style={{ flexShrink: 0 }}>
-                      <span className={statusMeta.dotClass} />
-                      <span>{statusMeta.label}</span>
-                    </span>
+                    <StatusBadge
+                      status={agent.status}
+                      label={agent.status.toUpperCase()}
+                      style={{ flexShrink: 0 }}
+                    />
                   </div>
 
                   {/* Current Activity / Task Banner */}
@@ -977,7 +666,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     style={{
                       background: 'var(--fa-bg-elevated)',
                       border: '1px solid var(--fa-border)',
-                      borderLeft: `3px solid ${statusMeta.accentColor}`,
+                      borderLeft: `3px solid ${statusAccentColor}`,
                       borderRadius: '9px',
                       padding: '9px 11px',
                       display: 'flex',
@@ -988,7 +677,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     <Activity
                       size={14}
                       style={{
-                        color: statusMeta.accentColor,
+                        color: statusAccentColor,
                         flexShrink: 0,
                         marginTop: '2px',
                       }}

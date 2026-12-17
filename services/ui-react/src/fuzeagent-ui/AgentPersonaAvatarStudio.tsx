@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiClient as apiService } from '../services/api';
+import { studioApi } from '../services/studioApi';
+import { ToastBanner } from './components';
+import type { ToastTone } from './components';
 
 export interface GradientPreset {
   id: string;
@@ -264,10 +267,10 @@ export const AgentPersonaAvatarStudio: React.FC<AgentPersonaAvatarStudioProps> =
   const [loading, setLoading] = useState<boolean>(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
-  const [statusBanner, setStatusBanner] = useState<{
-    type: 'success' | 'info';
+  const [toast, setToast] = useState<{
+    tone: ToastTone;
+    title: string;
     message: string;
-    s3Uri?: string;
   } | null>(null);
   const [customTraitInput, setCustomTraitInput] = useState<string>('');
   const [showSvgSource, setShowSvgSource] = useState<boolean>(false);
@@ -365,15 +368,28 @@ export const AgentPersonaAvatarStudio: React.FC<AgentPersonaAvatarStudioProps> =
       custom_avatar_data_url: undefined,
     });
 
-    setStatusBanner({
-      type: 'info',
+    setToast({
+      tone: 'info',
+      title: 'Avatar Regenerated',
       message: `Regenerated deterministic dual-tone SVG avatar for ${target.human_name} (${nextPreset.label}, seed: ${nextSeed}).`,
     });
   };
 
   const handleSavePersona = async (persona: AgentPersonaItem) => {
     setSavingId(persona.agent_id);
-    const s3Uri = `s3://fuzeagent-${organizationId.replace(/_/g, '-')}/brains/brain_agent_${persona.agent_id}/avatars/${persona.agent_id}_avatar.svg`;
+    const brainId = `brain_agent_${persona.agent_id}`;
+    const filename = `${persona.agent_id}_avatar.svg`;
+    let finalS3Uri = `s3://fuzeagent-${organizationId.replace(/_/g, '-')}/brains/${brainId}/avatars/${filename}`;
+
+    const preset = GRADIENT_PRESETS.find((g) => g.id === persona.gradient_id);
+    const svgContent =
+      persona.avatar_svg ||
+      generateDeterministicSvgString(
+        persona.human_name,
+        persona.role_title,
+        persona.seed,
+        preset
+      ).svg;
 
     try {
       const updatedRemote = await apiService.updateAgentPersona(persona.agent_id, {
@@ -383,23 +399,45 @@ export const AgentPersonaAvatarStudio: React.FC<AgentPersonaAvatarStudioProps> =
         organization_id: organizationId,
       });
 
+      // Persist generated SVG avatar directly to S3 brains/brain_agent_{id}/avatars/
+      try {
+        const svgBlob =
+          typeof Blob !== 'undefined'
+            ? new Blob([svgContent], { type: 'image/svg+xml' })
+            : undefined;
+        const uploadRes = await studioApi.uploadS3Direct({
+          organization_id: organizationId,
+          brain_id: brainId,
+          filename,
+          content_type: 'image/svg+xml',
+          category: 'avatars',
+          content: svgContent,
+          file: svgBlob,
+        });
+        if (typeof uploadRes?.s3_uri === 'string' && uploadRes.s3_uri) {
+          finalS3Uri = uploadRes.s3_uri;
+        }
+      } catch {
+        // Offline / local demo fallback
+      }
+
       updatePersonaState(persona.agent_id, {
-        s3_uri: s3Uri,
-        avatar_svg: updatedRemote?.avatar_svg || persona.avatar_svg,
+        s3_uri: finalS3Uri,
+        avatar_svg: updatedRemote?.avatar_svg || svgContent,
       });
     } catch {
       updatePersonaState(persona.agent_id, {
-        s3_uri: s3Uri,
+        s3_uri: finalS3Uri,
       });
     } finally {
       setSavingId(null);
-      setStatusBanner({
-        type: 'success',
-        message: `Saved ${persona.human_name} (${persona.role_title}) to Persona Store & persisted SVG avatar to S3.`,
-        s3Uri,
+      setToast({
+        tone: 'success',
+        title: 'Persona Persisted to S3',
+        message: `Saved ${persona.human_name} (${persona.role_title}) · ${finalS3Uri}`,
       });
       if (onPersonaUpdated) {
-        onPersonaUpdated({ ...persona, s3_uri: s3Uri });
+        onPersonaUpdated({ ...persona, s3_uri: finalS3Uri });
       }
     }
   };
@@ -428,34 +466,50 @@ export const AgentPersonaAvatarStudio: React.FC<AgentPersonaAvatarStudioProps> =
     if (!file) return;
     setUploadingAvatar(true);
 
-    const targetFilename = `${activePersona.agent_id}_avatar.${file.name.endsWith('.png') ? 'png' : 'svg'}`;
-    const s3Uri = `s3://fuzeagent-${organizationId.replace(/_/g, '-')}/brains/brain_agent_${activePersona.agent_id}/avatars/${targetFilename}`;
+    const ext = file.name.toLowerCase().endsWith('.png')
+      ? 'png'
+      : file.name.toLowerCase().endsWith('.webp')
+      ? 'webp'
+      : 'svg';
+    const brainId = `brain_agent_${activePersona.agent_id}`;
+    const targetFilename = `${activePersona.agent_id}_avatar.${ext}`;
+    const contentType =
+      file.type || (ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/svg+xml');
+    let persistedS3Uri = `s3://fuzeagent-${organizationId.replace(/_/g, '-')}/brains/${brainId}/avatars/${targetFilename}`;
 
     const reader = new FileReader();
     reader.onload = async () => {
       const result = typeof reader.result === 'string' ? reader.result : '';
+      let uploadedLive = false;
       try {
-        await apiService.initiateS3MultipartUpload({
+        const uploadRes = await studioApi.uploadS3Direct({
           organization_id: organizationId,
-          brain_id: `brain_agent_${activePersona.agent_id}`,
+          brain_id: brainId,
           filename: targetFilename,
-          total_size_bytes: file.size || 2048,
-          content_type: file.type || 'image/svg+xml',
+          content_type: contentType,
           category: 'avatars',
+          file,
         });
+        if (typeof uploadRes?.s3_uri === 'string' && uploadRes.s3_uri) {
+          persistedS3Uri = uploadRes.s3_uri;
+        }
+        uploadedLive = true;
       } catch {
         // Offline or local demo fallback
       }
 
       updatePersonaState(activePersona.agent_id, {
         custom_avatar_data_url: result,
-        s3_uri: s3Uri,
+        s3_uri: persistedS3Uri,
       });
       setUploadingAvatar(false);
-      setStatusBanner({
-        type: 'success',
-        message: `Uploaded custom avatar (${file.name}) for ${activePersona.human_name} to S3 bucket.`,
-        s3Uri,
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      setToast({
+        tone: 'success',
+        title: uploadedLive ? 'Avatar Uploaded to S3' : 'Avatar Loaded Locally',
+        message: `Uploaded custom avatar (${file.name}) for ${activePersona.human_name} · ${persistedS3Uri}`,
       });
     };
     reader.readAsDataURL(file);
@@ -562,70 +616,13 @@ export const AgentPersonaAvatarStudio: React.FC<AgentPersonaAvatarStudioProps> =
         </div>
       </div>
 
-      {/* Status notification banner */}
-      {statusBanner && (
-        <div
-          role="status"
-          style={{
-            background:
-              statusBanner.type === 'success'
-                ? 'rgba(16, 185, 129, 0.12)'
-                : 'rgba(56, 189, 248, 0.12)',
-            border: `1px solid ${
-              statusBanner.type === 'success'
-                ? 'rgba(16, 185, 129, 0.35)'
-                : 'rgba(56, 189, 248, 0.35)'
-            }`,
-            borderRadius: '10px',
-            padding: '12px 16px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '12px',
-            fontSize: '13px',
-          }}
-        >
-          <div>
-            <strong
-              style={{
-                color: statusBanner.type === 'success' ? '#34D399' : '#38BDF8',
-                marginRight: '8px',
-              }}
-            >
-              {statusBanner.type === 'success' ? '✓ Persisted:' : 'ℹ Studio:'}
-            </strong>
-            <span>{statusBanner.message}</span>
-            {statusBanner.s3Uri && (
-              <code
-                style={{
-                  marginLeft: '10px',
-                  fontSize: '11px',
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                  background: 'rgba(15, 23, 42, 0.65)',
-                  color: '#38BDF8',
-                  fontFamily: 'var(--ff-font-mono, var(--font-mono, JetBrains Mono, monospace))',
-                }}
-              >
-                {statusBanner.s3Uri}
-              </code>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusBanner(null)}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: 'var(--ff-text-muted, #94A3B8)',
-              cursor: 'pointer',
-              fontSize: '13px',
-            }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      {/* Status notification toast */}
+      <ToastBanner
+        message={toast?.message ?? null}
+        tone={toast?.tone ?? 'info'}
+        title={toast?.title}
+        onDismiss={() => setToast(null)}
+      />
 
       {/* 2x2 Persona Roster Grid matching 07-agent-persona-and-avatar-studio.html */}
       <div

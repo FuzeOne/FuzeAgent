@@ -9,11 +9,15 @@ Provides REST and WebSocket-backed interfaces for:
 """
 
 import asyncio
+import base64
+import binascii
+import hashlib
 import logging
+import mimetypes
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from anthropic import AsyncAnthropic
@@ -24,11 +28,22 @@ except ImportError:
 
 from fastapi import (
     APIRouter,
+    Header,
     HTTPException,
+    Query,
+    Response,
     WebSocket,
     WebSocketDisconnect,
 )
 from pydantic import BaseModel, Field
+
+try:
+    from .auth import authenticate_websocket
+except ImportError:
+    try:
+        from auth import authenticate_websocket
+    except ImportError:
+        authenticate_websocket = None  # type: ignore[assignment]
 
 # Track #1: Kubernetes Pod Sandbox Driver
 try:
@@ -1001,22 +1016,49 @@ async def agent_relay_websocket(websocket: WebSocket, agent_id: Optional[str] = 
 
 @router.websocket("/ws/multi-agent")
 async def multi_agent_websocket(websocket: WebSocket):
+    auth_user = None
+    auth_configured = bool(
+        os.environ.get("FUZEFRONT_SECURITY_BASE_URL") or os.environ.get("JWT_SECRET")
+    )
+    if (
+        authenticate_websocket is not None
+        and auth_configured
+        and os.environ.get("TESTING") != "1"
+    ):
+        has_token = bool(
+            websocket.query_params.get("token")
+            or websocket.query_params.get("access_token")
+            or websocket.headers.get("authorization")
+            or websocket.headers.get("Authorization")
+            or websocket.headers.get("sec-websocket-protocol")
+        )
+        require_auth = os.environ.get("WS_REQUIRE_AUTH", "").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if has_token or require_auth:
+            auth_user = await authenticate_websocket(websocket)
+            if auth_user is None:
+                return
+
     await websocket.accept()
     ACTIVE_CHAT_CLIENTS.append(websocket)
     logger.info("⚡ Multi-agent WebSocket client connected")
     try:
-        await websocket.send_json(
-            {
-                "type": "connection_established",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "activeAgents": [
-                    "python-dev",
-                    "react-dev",
-                    "devops-lead",
-                    "marketing-lead",
-                ],
-            }
-        )
+        handshake_payload: Dict[str, Any] = {
+            "type": "connection_established",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "activeAgents": [
+                "python-dev",
+                "react-dev",
+                "devops-lead",
+                "marketing-lead",
+            ],
+        }
+        if auth_user is not None:
+            handshake_payload["authenticatedUser"] = auth_user.id
+        await websocket.send_json(handshake_payload)
 
         while True:
             data = await websocket.receive_json()
@@ -1326,9 +1368,223 @@ class S3ResumableCompleteRequest(BaseModel):
     parts: List[Dict[str, Any]] = Field(default_factory=list)
 
 
+class S3DirectUploadRequest(BaseModel):
+    organization_id: str = "org_default"
+    brain_id: str = "brain_org_global"
+    filename: str
+    content_base64: Optional[str] = None
+    content_text: Optional[str] = None
+    content_type: str = "application/octet-stream"
+    category: str = "documents"
+
+
+def _decode_direct_upload_payload(
+    req: S3DirectUploadRequest,
+) -> Tuple[bytes, str]:
+    """Decode base64, data-URI, or plain-text upload payloads cleanly."""
+    resolved_ct = req.content_type
+    if req.content_base64 is not None:
+        raw_val = req.content_base64.strip()
+        if raw_val.startswith("data:") and ";base64," in raw_val:
+            header_part, b64_part = raw_val.split(";base64,", 1)
+            uri_mime = header_part[5:].strip()
+            if uri_mime and resolved_ct == "application/octet-stream":
+                resolved_ct = uri_mime
+            try:
+                data = base64.b64decode(b64_part, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid base64 data URI: {exc}"
+                )
+        else:
+            try:
+                data = base64.b64decode(raw_val, validate=True)
+            except (binascii.Error, ValueError):
+                # Allow plain-text payloads (e.g., raw SVG, Markdown, JSON) gracefully
+                data = req.content_base64.encode("utf-8")
+    elif req.content_text is not None:
+        data = req.content_text.encode("utf-8")
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Either content_base64 or content_text must be provided",
+        )
+
+    if resolved_ct == "application/octet-stream":
+        guessed, _ = mimetypes.guess_type(req.filename)
+        if guessed:
+            resolved_ct = guessed
+    return data, resolved_ct
+
+
+def _parse_range_header(
+    range_header: str,
+    organization_id: str,
+    s3_key: str,
+) -> Tuple[int, Optional[int]]:
+    """Parse HTTP `Range: bytes=start-end` header into (start_byte, end_byte)."""
+    cleaned = range_header.strip()
+    if not cleaned.lower().startswith("bytes="):
+        raise HTTPException(
+            status_code=416,
+            detail="Invalid Range header; expected 'bytes=start-end'",
+        )
+
+    first_spec = cleaned[6:].split(",", 1)[0].strip()
+    if "-" not in first_spec:
+        raise HTTPException(
+            status_code=416,
+            detail="Invalid Range byte specification",
+        )
+
+    start_str, end_str = [part.strip() for part in first_spec.split("-", 1)]
+    if not start_str and not end_str:
+        raise HTTPException(status_code=416, detail="Empty Range byte specification")
+
+    if not start_str:
+        try:
+            suffix_length = int(end_str)
+        except ValueError:
+            raise HTTPException(status_code=416, detail="Invalid suffix byte range")
+        if suffix_length <= 0:
+            raise HTTPException(status_code=416, detail="Suffix byte range must be > 0")
+
+        meta = s3_storage.get_asset_metadata(organization_id, s3_key)
+        if meta and meta.get("size_bytes") is not None:
+            total_size = int(meta["size_bytes"])
+        else:
+            _, _, total_size = s3_storage.download_range(
+                organization_id=organization_id,
+                s3_key=s3_key,
+                start_byte=0,
+                end_byte=0,
+            )
+        if total_size <= 0:
+            raise HTTPException(
+                status_code=416,
+                detail="Requested Range Not Satisfiable",
+                headers={"Content-Range": "bytes */0"},
+            )
+        start_byte = max(0, total_size - suffix_length)
+        return start_byte, total_size - 1
+
+    try:
+        start_byte = int(start_str)
+        end_byte = int(end_str) if end_str else None
+    except ValueError:
+        raise HTTPException(status_code=416, detail="Non-integer byte range bounds")
+
+    if start_byte < 0 or (end_byte is not None and end_byte < start_byte):
+        raise HTTPException(
+            status_code=416,
+            detail="Requested Range Not Satisfiable",
+        )
+    return start_byte, end_byte
+
+
 @router.get("/s3/quota", summary="Get Organization S3 Storage Quota & Usage")
 async def get_s3_storage_quota(organization_id: str = "org_default"):
     return s3_storage.get_storage_usage(organization_id)
+
+
+@router.get("/s3/assets", summary="List Organization S3 Multimodal Assets")
+async def list_s3_assets(
+    organization_id: str = "org_default",
+    brain_id: Optional[str] = None,
+):
+    return s3_storage.list_assets(organization_id=organization_id, brain_id=brain_id)
+
+
+@router.post("/s3/upload", summary="Direct S3 Upload (Base64 or Text Payload)")
+async def upload_s3_direct(req: S3DirectUploadRequest):
+    raw_bytes, resolved_ct = _decode_direct_upload_payload(req)
+    try:
+        return s3_storage.upload_file(
+            organization_id=req.organization_id,
+            brain_id=req.brain_id,
+            data=raw_bytes,
+            filename=req.filename,
+            category=req.category,
+            content_type=resolved_ct,
+        )
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=413, detail=str(e))
+
+
+@router.get(
+    "/s3/download",
+    summary="Download or Stream S3 Asset with HTTP 206 Range Support",
+)
+async def download_s3_asset(
+    organization_id: str = Query(default="org_default"),
+    s3_key: str = Query(...),
+    range_header: Optional[str] = Header(default=None, alias="Range"),
+):
+    meta = s3_storage.get_asset_metadata(organization_id, s3_key)
+    filename = (meta or {}).get("filename") or s3_key.rsplit("/", 1)[-1] or "asset"
+    content_type = (
+        (meta or {}).get("content_type")
+        or mimetypes.guess_type(filename)[0]
+        or "application/octet-stream"
+    )
+
+    if range_header and range_header.strip():
+        start_byte, end_byte = _parse_range_header(
+            range_header=range_header,
+            organization_id=organization_id,
+            s3_key=s3_key,
+        )
+        chunk_bytes, chunk_len, total_size = s3_storage.download_range(
+            organization_id=organization_id,
+            s3_key=s3_key,
+            start_byte=start_byte,
+            end_byte=end_byte,
+        )
+        if total_size > 0 and start_byte >= total_size:
+            raise HTTPException(
+                status_code=416,
+                detail="Requested Range Not Satisfiable",
+                headers={"Content-Range": f"bytes */{total_size}"},
+            )
+        actual_end = start_byte + chunk_len - 1 if chunk_len > 0 else start_byte
+        raw_etag = (meta or {}).get("etag") or hashlib.md5(
+            chunk_bytes, usedforsecurity=False
+        ).hexdigest()
+        etag_header = raw_etag if raw_etag.startswith('"') else f'"{raw_etag}"'
+        return Response(
+            content=chunk_bytes,
+            status_code=206,
+            media_type=content_type,
+            headers={
+                "Content-Range": f"bytes {start_byte}-{actual_end}/{total_size}",
+                "Accept-Ranges": "bytes",
+                "ETag": etag_header,
+                "Content-Length": str(chunk_len),
+                "Content-Disposition": f'inline; filename="{filename}"',
+            },
+        )
+
+    full_bytes, full_len, _ = s3_storage.download_range(
+        organization_id=organization_id,
+        s3_key=s3_key,
+        start_byte=0,
+        end_byte=None,
+    )
+    raw_etag = (meta or {}).get("etag") or hashlib.md5(
+        full_bytes, usedforsecurity=False
+    ).hexdigest()
+    etag_header = raw_etag if raw_etag.startswith('"') else f'"{raw_etag}"'
+    return Response(
+        content=full_bytes,
+        status_code=200,
+        media_type=content_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "ETag": etag_header,
+            "Content-Length": str(full_len),
+            "Content-Disposition": f'inline; filename="{filename}"',
+        },
+    )
 
 
 @router.post("/s3/multipart/initiate", summary="Initiate Resumable S3 Multipart Upload")

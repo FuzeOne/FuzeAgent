@@ -29,18 +29,29 @@ import {
   Sliders,
   Sparkles,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
-import { templateRegistry } from '../services/templateRegistry';
+import { DEFAULT_AGENT_TEMPLATES, templateRegistry } from '../services/templateRegistry';
 import type {
   AgentBlueprintTemplate,
   BrainBinding,
   ConnectorBinding,
   ImageTemplate,
 } from '../services/templateRegistry';
-import { apiClient } from '../services/api';
+import { studioApi } from '../services/studioApi';
+import {
+  EmptyState,
+  SlideOverDrawer,
+  StatusBadge,
+  StudioModal,
+  ToastBanner,
+} from './components';
+import type { ToastTone } from './components';
 import './studio.css';
+
+const BUILTIN_BLUEPRINT_IDS = new Set(DEFAULT_AGENT_TEMPLATES.map((b) => b.id));
 
 export interface TemplatesAndImagesGridProps {
   onDeployFromBlueprint?: (blueprint: AgentBlueprintTemplate) => void;
@@ -222,32 +233,6 @@ function getNetworkPolicyMeta(
   }
 }
 
-function getImageStatusMeta(status: ImageTemplate['status']): {
-  label: string;
-  chipClass: string;
-  dotClass: string;
-} {
-  if (status === 'building') {
-    return {
-      label: 'BUILDING',
-      chipClass: 'fa-chip warning',
-      dotClass: 'fa-pulse-dot executing',
-    };
-  }
-  if (status === 'active') {
-    return {
-      label: 'ACTIVE',
-      chipClass: 'fa-chip cyan',
-      dotClass: 'fa-pulse-dot executing',
-    };
-  }
-  return {
-    label: 'READY',
-    chipClass: 'fa-chip success',
-    dotClass: 'fa-pulse-dot online',
-  };
-}
-
 function shortenModelName(model: string): string {
   return model.replace(/-\d{8}$/, '');
 }
@@ -319,10 +304,12 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
 
   // Interactive states
   const [launchingImageId, setLaunchingImageId] = useState<string | null>(null);
+  const [deletingBlueprintId, setDeletingBlueprintId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{
     message: string;
-    tone: 'success' | 'info' | 'warning';
+    tone: ToastTone;
+    title?: string;
   } | null>(null);
 
   const timersRef = useRef<number[]>([]);
@@ -389,38 +376,58 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
     };
   }, []);
 
-  // Sync remote templates from orchestrator API on mount
+  // Hydrate blueprints and container images from Studio 3.0 backend API on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const remote = await apiClient.getTemplates();
-      if (cancelled || !remote) return;
+      const [bpResult, imgResult] = await Promise.allSettled([
+        studioApi.listBlueprints(),
+        studioApi.listImageTemplates(),
+      ]);
+      if (cancelled) return;
 
-      const remoteList: unknown[] = Array.isArray(remote)
-        ? remote
-        : [
-            ...(Array.isArray(remote.templates) ? remote.templates : []),
-            ...(Array.isArray(remote.images) ? remote.images : []),
-            ...(Array.isArray(remote.blueprints) ? remote.blueprints : []),
-          ];
-
-      const incomingImages = remoteList.filter(isImageTemplateLike);
-      const incomingBlueprints = remoteList.filter(isBlueprintLike);
-
-      if (incomingImages.length > 0) {
-        setImageTemplates((prev) => {
-          const existingIds = new Set(prev.map((i) => i.id));
-          const novel = incomingImages.filter((i) => !existingIds.has(i.id));
-          return novel.length > 0 ? [...prev, ...novel] : prev;
-        });
+      if (bpResult.status === 'fulfilled' && Array.isArray(bpResult.value)) {
+        const incomingBlueprints = bpResult.value
+          .filter(isBlueprintLike)
+          .map((bp) => ({
+            ...bp,
+            tools: Array.isArray(bp.tools) ? bp.tools : [],
+            skills: Array.isArray(bp.skills) ? bp.skills : [],
+            brains: Array.isArray(bp.brains) ? bp.brains : [],
+            connectors: Array.isArray(bp.connectors) ? bp.connectors : [],
+          }));
+        if (incomingBlueprints.length > 0) {
+          setBlueprints((prev) => {
+            const merged = new Map<string, AgentBlueprintTemplate>();
+            for (const item of incomingBlueprints) {
+              merged.set(item.id, item);
+            }
+            for (const item of prev) {
+              if (!merged.has(item.id)) {
+                merged.set(item.id, item);
+              }
+            }
+            return Array.from(merged.values());
+          });
+        }
       }
 
-      if (incomingBlueprints.length > 0) {
-        setBlueprints((prev) => {
-          const existingIds = new Set(prev.map((b) => b.id));
-          const novel = incomingBlueprints.filter((b) => !existingIds.has(b.id));
-          return novel.length > 0 ? [...prev, ...novel] : prev;
-        });
+      if (imgResult.status === 'fulfilled' && Array.isArray(imgResult.value)) {
+        const incomingImages = imgResult.value.filter(isImageTemplateLike);
+        if (incomingImages.length > 0) {
+          setImageTemplates((prev) => {
+            const merged = new Map<string, ImageTemplate>();
+            for (const item of incomingImages) {
+              merged.set(item.id, item);
+            }
+            for (const item of prev) {
+              if (!merged.has(item.id)) {
+                merged.set(item.id, item);
+              }
+            }
+            return Array.from(merged.values());
+          });
+        }
       }
     })();
 
@@ -429,14 +436,11 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
     };
   }, []);
 
-  const showToast = (
-    message: string,
-    tone: 'success' | 'info' | 'warning' = 'success'
-  ) => {
-    setToast({ message, tone });
+  const showToast = (message: string, tone: ToastTone = 'success', title?: string) => {
+    setToast({ message, tone, title });
     scheduleTimeout(() => {
       setToast((curr) => (curr?.message === message ? null : curr));
-    }, 4500);
+    }, 5000);
   };
 
   const copyText = (text: string, key: string, label?: string) => {
@@ -525,24 +529,35 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
   const handleLaunchSandbox = async (img: ImageTemplate) => {
     setLaunchingImageId(img.id);
     try {
-      const res = await apiClient.launchSandbox(img.id);
+      const res = await studioApi.launchSandbox(img.id);
+      const sandboxRec = res?.sandbox;
       const sandboxId =
-        res?.sandbox?.id || res?.sandboxId || `sbx_${Date.now().toString(36)}`;
+        (typeof res?.sandboxId === 'string' && res.sandboxId) ||
+        (typeof sandboxRec?.id === 'string' && sandboxRec.id) ||
+        (typeof sandboxRec?.sandbox_id === 'string' && sandboxRec.sandbox_id) ||
+        (typeof sandboxRec?.pod_name === 'string' && sandboxRec.pod_name) ||
+        `sbx_${Date.now().toString(36)}`;
       const ttlMin = Math.round(img.sandboxing.defaultTimeoutSeconds / 60);
       showToast(
-        `Sandbox pod ${sandboxId} launched from ${img.name} (${img.sandboxing.cpuLimit} vCPU · ${img.sandboxing.memoryLimit} · ${ttlMin}m TTL).`,
-        'success'
+        `Pod ${sandboxId} launched from ${img.name} (${img.sandboxing.cpuLimit} vCPU · ${img.sandboxing.memoryLimit} · ${ttlMin}m TTL).`,
+        'success',
+        'Sandbox Launched'
       );
-    } catch {
-      showToast(`Sandbox launch requested for ${img.name}.`, 'info');
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to reach orchestrator';
+      showToast(
+        `Failed to launch sandbox for ${img.name}: ${errMsg}`,
+        'error',
+        'Sandbox Launch Error'
+      );
     } finally {
       setLaunchingImageId(null);
     }
   };
 
-  const handleTriggerKanikoBuild = (img: ImageTemplate) => {
+  const handleTriggerKanikoBuild = async (img: ImageTemplate) => {
     if (img.status === 'building') {
-      showToast(`Kaniko build already running for ${img.image}`, 'warning');
+      showToast(`Kaniko build already running for ${img.image}`, 'warning', 'Kaniko Build');
       return;
     }
 
@@ -552,17 +567,83 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
     setInspectedImage((curr) =>
       curr && curr.id === img.id ? { ...curr, status: 'building' } : curr
     );
-    showToast(`Kaniko pipeline triggered for ${img.image}...`, 'info');
 
-    scheduleTimeout(() => {
+    try {
+      const res = await studioApi.triggerKanikoBuild(img.id);
+      const buildId =
+        typeof res?.build_id === 'string' && res.build_id.trim().length > 0
+          ? res.build_id
+          : `kaniko-${img.id}`;
+      const buildStatus = res?.status || 'queued';
+      const destImage = res?.destination_image || img.image;
+
+      const normalizedStatus = buildStatus.toLowerCase();
+      const isFinished = ['succeeded', 'completed', 'ready', 'pushed'].includes(
+        normalizedStatus
+      );
+      const isFailed = ['failed', 'error'].includes(normalizedStatus);
+
+      showToast(
+        `Build ${buildId} (${buildStatus}) · ${destImage}`,
+        isFailed ? 'error' : isFinished ? 'success' : 'info',
+        'Kaniko Build Pipeline'
+      );
+
+      if (isFinished || isFailed) {
+        setImageTemplates((prev) =>
+          prev.map((item) => (item.id === img.id ? { ...item, status: 'ready' } : item))
+        );
+        setInspectedImage((curr) =>
+          curr && curr.id === img.id ? { ...curr, status: 'ready' } : curr
+        );
+      } else {
+        scheduleTimeout(() => {
+          setImageTemplates((prev) =>
+            prev.map((item) => (item.id === img.id ? { ...item, status: 'ready' } : item))
+          );
+          setInspectedImage((curr) =>
+            curr && curr.id === img.id ? { ...curr, status: 'ready' } : curr
+          );
+        }, 3500);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to trigger Kaniko job';
       setImageTemplates((prev) =>
         prev.map((item) => (item.id === img.id ? { ...item, status: 'ready' } : item))
       );
       setInspectedImage((curr) =>
         curr && curr.id === img.id ? { ...curr, status: 'ready' } : curr
       );
-      showToast(`Kaniko image build succeeded and pushed: ${img.image}`, 'success');
-    }, 3200);
+      showToast(
+        `Kaniko build failed for ${img.image}: ${errMsg}`,
+        'error',
+        'Kaniko Build Failed'
+      );
+    }
+  };
+
+  const handleDeleteBlueprint = async (bp: AgentBlueprintTemplate) => {
+    setDeletingBlueprintId(bp.id);
+    let deletedRemotely = false;
+    try {
+      await studioApi.deleteBlueprint(bp.id);
+      deletedRemotely = true;
+    } catch {
+      // Fall back to local removal if backend is unavailable
+    } finally {
+      setDeletingBlueprintId(null);
+    }
+
+    templateRegistry.deleteAgentTemplate(bp.id);
+    setBlueprints((prev) => prev.filter((item) => item.id !== bp.id));
+    setInspectedBlueprint((curr) => (curr?.id === bp.id ? null : curr));
+    showToast(
+      deletedRemotely
+        ? `Deleted custom blueprint "${bp.name}" (${bp.id}).`
+        : `Removed blueprint "${bp.name}" from local catalog.`,
+      'info',
+      'Blueprint Deleted'
+    );
   };
 
   const handleDeployBlueprint = (blueprint: AgentBlueprintTemplate) => {
@@ -650,8 +731,27 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
       created_at: new Date().toISOString(),
     };
 
-    templateRegistry.saveAgentTemplate(created);
-    setBlueprints((prev) => [created, ...prev]);
+    let persisted = created;
+    let syncedToBackend = false;
+    try {
+      const remote = await studioApi.createBlueprint(created);
+      if (remote && typeof remote.id === 'string') {
+        persisted = {
+          ...created,
+          ...remote,
+          tools: Array.isArray(remote.tools) ? remote.tools : created.tools,
+          skills: Array.isArray(remote.skills) ? remote.skills : created.skills,
+          brains: Array.isArray(remote.brains) ? remote.brains : created.brains,
+          connectors: Array.isArray(remote.connectors) ? remote.connectors : created.connectors,
+        };
+        syncedToBackend = true;
+      }
+    } catch {
+      // Fallback to local templateRegistry persistence when backend is unavailable
+    }
+
+    templateRegistry.saveAgentTemplate(persisted);
+    setBlueprints((prev) => [persisted, ...prev.filter((b) => b.id !== persisted.id)]);
     setShowNewTemplateModal(false);
     setNewBlueprintForm((prev) => ({
       ...prev,
@@ -660,8 +760,13 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
       description: '',
     }));
 
-    await apiClient.saveTemplate({ kind: 'agent_blueprint', ...created });
-    showToast(`Saved new Agent Template "${created.name}".`, 'success');
+    showToast(
+      syncedToBackend
+        ? `Saved Agent Blueprint "${persisted.name}" (${persisted.id}) to Studio backend.`
+        : `Saved Agent Blueprint "${persisted.name}" locally (offline fallback).`,
+      syncedToBackend ? 'success' : 'info',
+      'Blueprint Created'
+    );
   };
 
   const handleRegisterImageSubmit = async (e: React.FormEvent) => {
@@ -729,8 +834,20 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
       created_at: new Date().toISOString(),
     };
 
-    templateRegistry.saveImageTemplate(created);
-    setImageTemplates((prev) => [created, ...prev]);
+    let persisted = created;
+    let syncedToBackend = false;
+    try {
+      const res = await studioApi.saveImageTemplate(created);
+      if (res?.template && typeof res.template.id === 'string') {
+        persisted = res.template;
+      }
+      syncedToBackend = true;
+    } catch {
+      // Fallback to local templateRegistry persistence when backend is unavailable
+    }
+
+    templateRegistry.saveImageTemplate(persisted);
+    setImageTemplates((prev) => [persisted, ...prev.filter((i) => i.id !== persisted.id)]);
     setShowRegisterImageModal(false);
     setNewImageForm((prev) => ({
       ...prev,
@@ -739,8 +856,13 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
       description: '',
     }));
 
-    await apiClient.saveTemplate(created);
-    showToast(`Registered container image "${created.name}".`, 'success');
+    showToast(
+      syncedToBackend
+        ? `Registered container image "${persisted.name}" (${persisted.id}) in Studio backend.`
+        : `Registered container image "${persisted.name}" locally (offline fallback).`,
+      syncedToBackend ? 'success' : 'info',
+      'Image Registered'
+    );
   };
 
   const renderBlueprintCard = (bp: AgentBlueprintTemplate) => {
@@ -1055,6 +1177,20 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
             <Eye size={13} />
             <span>Inspect Spec</span>
           </button>
+
+          {!BUILTIN_BLUEPRINT_IDS.has(bp.id) && (
+            <button
+              type="button"
+              className="fa-btn fa-btn-ghost fa-btn-sm"
+              disabled={deletingBlueprintId === bp.id}
+              onClick={() => void handleDeleteBlueprint(bp)}
+              title={`Delete custom blueprint ${bp.name}`}
+              aria-label={`Delete blueprint ${bp.name}`}
+              style={{ color: 'var(--fa-danger)', padding: '5px 8px' }}
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
         </div>
       </article>
     );
@@ -1062,7 +1198,6 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
 
   const renderImageCard = (img: ImageTemplate) => {
     const catMeta = getCategoryMeta(img.category);
-    const statusMeta = getImageStatusMeta(img.status);
     const ttlMin = Math.round(img.sandboxing.defaultTimeoutSeconds / 60);
     const usedByCount = blueprintCountByImageId.get(img.id) ?? 0;
     const isLaunching = launchingImageId === img.id;
@@ -1163,10 +1298,11 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
               </div>
             </div>
 
-            <span className={statusMeta.chipClass} style={{ flexShrink: 0 }}>
-              <span className={statusMeta.dotClass} />
-              <span>{statusMeta.label}</span>
-            </span>
+            <StatusBadge
+              status={img.status}
+              label={img.status.toUpperCase()}
+              style={{ flexShrink: 0 }}
+            />
           </div>
 
           {/* Registry Image Tag in .fa-mono */}
@@ -1584,17 +1720,28 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
           </div>
 
           {filteredBlueprints.length === 0 ? (
-            <div
-              className="fa-card"
-              style={{
-                padding: '32px 20px',
-                textAlign: 'center',
-                color: 'var(--fa-text-secondary)',
-                fontSize: '13px',
-              }}
-            >
-              No agent templates match the current search or category filter.
-            </div>
+            <EmptyState
+              icon={<Layers size={22} />}
+              title="No matching agent blueprints"
+              description="No agent templates match the current search or category filter. Clear your filters or author a new blueprint."
+              actionLabel="New Template"
+              actionIcon={<Plus size={14} />}
+              onAction={() => setShowNewTemplateModal(true)}
+              secondaryAction={
+                searchQuery || categoryFilter !== 'all' ? (
+                  <button
+                    type="button"
+                    className="fa-btn"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCategoryFilter('all');
+                    }}
+                  >
+                    Clear Filters
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <div className="fa-grid-cards">{filteredBlueprints.map(renderBlueprintCard)}</div>
           )}
@@ -1651,17 +1798,28 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
           </div>
 
           {filteredImages.length === 0 ? (
-            <div
-              className="fa-card"
-              style={{
-                padding: '32px 20px',
-                textAlign: 'center',
-                color: 'var(--fa-text-secondary)',
-                fontSize: '13px',
-              }}
-            >
-              No container images match the current search or category filter.
-            </div>
+            <EmptyState
+              icon={<Container size={22} />}
+              title="No matching container images"
+              description="No container images match the current search or category filter. Clear your filters or register a new OCI image runtime."
+              actionLabel="Register Image"
+              actionIcon={<Plus size={14} />}
+              onAction={() => setShowRegisterImageModal(true)}
+              secondaryAction={
+                searchQuery || categoryFilter !== 'all' ? (
+                  <button
+                    type="button"
+                    className="fa-btn"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCategoryFilter('all');
+                    }}
+                  >
+                    Clear Filters
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <div className="fa-grid-cards">{filteredImages.map(renderImageCard)}</div>
           )}
@@ -1669,71 +1827,67 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
       )}
 
       {/* Slide-Over Drawer: Inspect Agent Blueprint Spec */}
-      {inspectedBlueprint && (
-        <div
-          className="fa-drawer-backdrop"
-          onClick={() => setInspectedBlueprint(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Inspect ${inspectedBlueprint.name}`}
-        >
-          <div className="fa-drawer" onClick={(e) => e.stopPropagation()}>
-            {/* Drawer Header */}
-            <div
-              style={{
-                padding: '18px 20px',
-                borderBottom: '1px solid var(--fa-border)',
-                display: 'flex',
-                alignItems: 'flex-start',
-                justifyContent: 'space-between',
-                gap: '12px',
-              }}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span className={getCategoryMeta(inspectedBlueprint.category).chipClass}>
-                    {getCategoryMeta(inspectedBlueprint.category).label}
-                  </span>
-                  <span className="fa-mono" style={{ fontSize: '11px', color: 'var(--fa-text-muted)' }}>
-                    {inspectedBlueprint.id}
-                  </span>
-                </div>
-                <h3
-                  style={{
-                    margin: '8px 0 2px',
-                    fontSize: '18px',
-                    fontWeight: 700,
-                    color: 'var(--fa-text-primary)',
-                  }}
+      <SlideOverDrawer
+        open={Boolean(inspectedBlueprint)}
+        onClose={() => setInspectedBlueprint(null)}
+        title={inspectedBlueprint?.name ?? ''}
+        subtitle={
+          inspectedBlueprint
+            ? `${inspectedBlueprint.role} · ${inspectedBlueprint.defaultModel} (temp ${inspectedBlueprint.defaultTemperature})`
+            : undefined
+        }
+        badge={
+          inspectedBlueprint ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <span className={getCategoryMeta(inspectedBlueprint.category).chipClass}>
+                {getCategoryMeta(inspectedBlueprint.category).label}
+              </span>
+              <span className="fa-mono" style={{ fontSize: '11px', color: 'var(--fa-text-muted)' }}>
+                {inspectedBlueprint.id}
+              </span>
+            </div>
+          ) : undefined
+        }
+        ariaLabel={inspectedBlueprint ? `Inspect ${inspectedBlueprint.name}` : undefined}
+        footer={
+          inspectedBlueprint ? (
+            <>
+              {!BUILTIN_BLUEPRINT_IDS.has(inspectedBlueprint.id) && (
+                <button
+                  type="button"
+                  className="fa-btn fa-btn-ghost"
+                  disabled={deletingBlueprintId === inspectedBlueprint.id}
+                  onClick={() => void handleDeleteBlueprint(inspectedBlueprint)}
+                  style={{ color: 'var(--fa-danger)', marginRight: 'auto' }}
                 >
-                  {inspectedBlueprint.name}
-                </h3>
-                <div style={{ fontSize: '12.5px', color: 'var(--fa-text-secondary)' }}>
-                  {inspectedBlueprint.role} · {inspectedBlueprint.defaultModel} (temp{' '}
-                  {inspectedBlueprint.defaultTemperature})
-                </div>
-              </div>
+                  <Trash2 size={14} />
+                  <span>Delete Blueprint</span>
+                </button>
+              )}
               <button
                 type="button"
-                className="fa-btn fa-btn-ghost fa-btn-sm"
+                className="fa-btn"
                 onClick={() => setInspectedBlueprint(null)}
-                aria-label="Close spec drawer"
               >
-                <X size={16} />
+                Close
               </button>
-            </div>
-
-            {/* Drawer Body */}
-            <div
-              style={{
-                flex: 1,
-                overflowY: 'auto',
-                padding: '18px 20px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '16px',
-              }}
-            >
+              <button
+                type="button"
+                className="fa-btn fa-btn-primary"
+                onClick={() => {
+                  handleDeployBlueprint(inspectedBlueprint);
+                  setInspectedBlueprint(null);
+                }}
+              >
+                <Rocket size={14} />
+                <span>Deploy Agent</span>
+              </button>
+            </>
+          ) : undefined
+        }
+      >
+        {inspectedBlueprint && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {/* System Prompt */}
               <div>
                 <div
@@ -2081,156 +2235,113 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
                   ))}
                 </div>
               </div>
-            </div>
-
-            {/* Drawer Footer */}
-            <div
-              style={{
-                padding: '14px 20px',
-                borderTop: '1px solid var(--fa-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: '10px',
-              }}
-            >
-              <button
-                type="button"
-                className="fa-btn"
-                onClick={() => setInspectedBlueprint(null)}
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                className="fa-btn fa-btn-primary"
-                onClick={() => {
-                  handleDeployBlueprint(inspectedBlueprint);
-                  setInspectedBlueprint(null);
-                }}
-              >
-                <Rocket size={14} />
-                <span>Deploy Agent</span>
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </SlideOverDrawer>
 
       {/* Slide-Over Drawer: Inspect Container Image */}
-      {inspectedImage && (
-        <div
-          className="fa-drawer-backdrop"
-          onClick={() => setInspectedImage(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Inspect container image ${inspectedImage.name}`}
-        >
-          <div
-            className="fa-drawer"
-            style={{ maxWidth: '580px' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
+      <SlideOverDrawer
+        open={Boolean(inspectedImage)}
+        onClose={() => setInspectedImage(null)}
+        title={inspectedImage?.name ?? ''}
+        subtitle={inspectedImage?.image}
+        maxWidth={580}
+        ariaLabel={inspectedImage ? `Inspect container image ${inspectedImage.name}` : undefined}
+        badge={
+          inspectedImage ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <StatusBadge
+                status={inspectedImage.status}
+                label={inspectedImage.status.toUpperCase()}
+                size="sm"
+              />
+              <span className={getCategoryMeta(inspectedImage.category).chipClass}>
+                {getCategoryMeta(inspectedImage.category).label}
+              </span>
+            </div>
+          ) : undefined
+        }
+        footer={
+          inspectedImage ? (
             <div
               style={{
-                padding: '18px 20px 14px',
-                borderBottom: '1px solid var(--fa-border)',
                 display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                flexWrap: 'wrap',
+                width: '100%',
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: '12px',
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span className={getImageStatusMeta(inspectedImage.status).chipClass}>
-                      <span className={getImageStatusMeta(inspectedImage.status).dotClass} />
-                      <span>{getImageStatusMeta(inspectedImage.status).label}</span>
-                    </span>
-                    <span className={getCategoryMeta(inspectedImage.category).chipClass}>
-                      {getCategoryMeta(inspectedImage.category).label}
-                    </span>
-                  </div>
-                  <h3
-                    style={{
-                      margin: '8px 0 3px',
-                      fontSize: '18px',
-                      fontWeight: 700,
-                      color: 'var(--fa-text-primary)',
+              <div>
+                {onConfigureEnvFromImage && (
+                  <button
+                    type="button"
+                    className="fa-btn fa-btn-accent fa-btn-sm"
+                    onClick={() => {
+                      onConfigureEnvFromImage(inspectedImage.id);
+                      setInspectedImage(null);
                     }}
                   >
-                    {inspectedImage.name}
-                  </h3>
-                  <div
-                    className="fa-mono"
-                    style={{
-                      fontSize: '11.5px',
-                      color: 'var(--fa-cyan)',
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    {inspectedImage.image}
-                  </div>
-                </div>
+                    <Sliders size={13} />
+                    <span>Open in Env Setup</span>
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <button
                   type="button"
-                  className="fa-btn fa-btn-ghost fa-btn-sm"
-                  onClick={() => setInspectedImage(null)}
-                  aria-label="Close image inspector"
+                  className="fa-btn fa-btn-sm"
+                  disabled={inspectedImage.status === 'building'}
+                  onClick={() => void handleTriggerKanikoBuild(inspectedImage)}
                 >
-                  <X size={16} />
+                  <Hammer size={13} />
+                  <span>Kaniko Build</span>
+                </button>
+                <button
+                  type="button"
+                  className="fa-btn fa-btn-primary fa-btn-sm"
+                  disabled={launchingImageId === inspectedImage.id}
+                  onClick={() => void handleLaunchSandbox(inspectedImage)}
+                >
+                  <Play size={13} />
+                  <span>Launch Sandbox</span>
                 </button>
               </div>
-
-              {/* Interactive Drawer Tabs */}
-              <div
-                className="fa-tabs"
-                role="tablist"
-                style={{ width: '100%', overflowX: 'auto' }}
-              >
-                {(
-                  [
-                    { id: 'dockerfile', label: 'Dockerfile', icon: <Code size={13} /> },
-                    { id: 'setup', label: 'setup.sh', icon: <Terminal size={13} /> },
-                    { id: 'env-secrets', label: 'Env & Secrets', icon: <Key size={13} /> },
-                    { id: 'limits', label: 'Sandbox & Limits', icon: <Shield size={13} /> },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={imageDrawerTab === tab.id}
-                    className={`fa-tab${imageDrawerTab === tab.id ? ' active' : ''}`}
-                    onClick={() => setImageDrawerTab(tab.id)}
-                    style={{ flex: 1, justifyContent: 'center', padding: '6px 10px', fontSize: '12px' }}
-                  >
-                    {tab.icon}
-                    <span>{tab.label}</span>
-                  </button>
-                ))}
-              </div>
             </div>
-
-            {/* Body */}
+          ) : undefined
+        }
+      >
+        {inspectedImage && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* Interactive Drawer Tabs */}
             <div
-              style={{
-                flex: 1,
-                overflowY: 'auto',
-                padding: '18px 20px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '14px',
-              }}
+              className="fa-tabs"
+              role="tablist"
+              style={{ width: '100%', overflowX: 'auto' }}
             >
+              {(
+                [
+                  { id: 'dockerfile', label: 'Dockerfile', icon: <Code size={13} /> },
+                  { id: 'setup', label: 'setup.sh', icon: <Terminal size={13} /> },
+                  { id: 'env-secrets', label: 'Env & Secrets', icon: <Key size={13} /> },
+                  { id: 'limits', label: 'Sandbox & Limits', icon: <Shield size={13} /> },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={imageDrawerTab === tab.id}
+                  className={`fa-tab${imageDrawerTab === tab.id ? ' active' : ''}`}
+                  onClick={() => setImageDrawerTab(tab.id)}
+                  style={{ flex: 1, justifyContent: 'center', padding: '6px 10px', fontSize: '12px' }}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </div>
               {imageDrawerTab === 'dockerfile' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div
@@ -2682,109 +2793,39 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
                   </div>
                 </div>
               )}
-            </div>
-
-            {/* Footer */}
-            <div
-              style={{
-                padding: '14px 20px',
-                borderTop: '1px solid var(--fa-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>
-                {onConfigureEnvFromImage && (
-                  <button
-                    type="button"
-                    className="fa-btn fa-btn-accent fa-btn-sm"
-                    onClick={() => {
-                      onConfigureEnvFromImage(inspectedImage.id);
-                      setInspectedImage(null);
-                    }}
-                  >
-                    <Sliders size={13} />
-                    <span>Open in Env Setup</span>
-                  </button>
-                )}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="fa-btn fa-btn-sm"
-                  disabled={inspectedImage.status === 'building'}
-                  onClick={() => handleTriggerKanikoBuild(inspectedImage)}
-                >
-                  <Hammer size={13} />
-                  <span>Kaniko Build</span>
-                </button>
-                <button
-                  type="button"
-                  className="fa-btn fa-btn-primary fa-btn-sm"
-                  disabled={launchingImageId === inspectedImage.id}
-                  onClick={() => handleLaunchSandbox(inspectedImage)}
-                >
-                  <Play size={13} />
-                  <span>Launch Sandbox</span>
-                </button>
-              </div>
-            </div>
           </div>
-        </div>
-      )}
+        )}
+      </SlideOverDrawer>
 
       {/* Modal: Create New Agent Template */}
-      {showNewTemplateModal && (
-        <div
-          className="fa-cmd-backdrop"
-          style={{ paddingTop: '5vh', paddingBottom: '5vh', overflowY: 'auto' }}
-          onClick={() => setShowNewTemplateModal(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Create new agent template"
+      <StudioModal
+        open={showNewTemplateModal}
+        onClose={() => setShowNewTemplateModal(false)}
+        title="Create Agent Template Blueprint"
+        subtitle="Combine a verified container image runtime with network policies, connectors, and memory brains."
+        maxWidth={640}
+        ariaLabel="Create new agent template"
+        footer={
+          <>
+            <button
+              type="button"
+              className="fa-btn"
+              onClick={() => setShowNewTemplateModal(false)}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="new-blueprint-form" className="fa-btn fa-btn-primary">
+              <Plus size={14} />
+              <span>Create Template</span>
+            </button>
+          </>
+        }
+      >
+        <form
+          id="new-blueprint-form"
+          onSubmit={handleCreateBlueprintSubmit}
+          style={{ display: 'flex', flexDirection: 'column', gap: '13px' }}
         >
-          <form
-            className="fa-cmd-dialog"
-            style={{ maxWidth: '640px', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleCreateBlueprintSubmit}
-          >
-            <div
-              style={{
-                padding: '16px 20px',
-                borderBottom: '1px solid var(--fa-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
-                <Layers size={16} style={{ color: 'var(--fa-accent)' }} />
-                <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 700 }}>
-                  Create Agent Template Blueprint
-                </h3>
-              </div>
-              <button
-                type="button"
-                className="fa-btn fa-btn-ghost fa-btn-sm"
-                onClick={() => setShowNewTemplateModal(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                padding: '18px 20px',
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '13px',
-              }}
-            >
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                   <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--fa-text-secondary)' }}>
@@ -3003,82 +3044,38 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
                   }
                 />
               </label>
-            </div>
-
-            <div
-              style={{
-                padding: '13px 20px',
-                borderTop: '1px solid var(--fa-border)',
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: '9px',
-              }}
-            >
-              <button
-                type="button"
-                className="fa-btn"
-                onClick={() => setShowNewTemplateModal(false)}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="fa-btn fa-btn-primary">
-                <Plus size={14} />
-                <span>Create Template</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+        </form>
+      </StudioModal>
 
       {/* Modal: Register Container Image */}
-      {showRegisterImageModal && (
-        <div
-          className="fa-cmd-backdrop"
-          style={{ paddingTop: '5vh', paddingBottom: '5vh', overflowY: 'auto' }}
-          onClick={() => setShowRegisterImageModal(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Register container image"
+      <StudioModal
+        open={showRegisterImageModal}
+        onClose={() => setShowRegisterImageModal(false)}
+        title="Register Container Image Runtime"
+        subtitle="Define a rootless Kaniko-compatible OCI container runtime, resource limits, and FuzeKeys secret bindings."
+        maxWidth={660}
+        ariaLabel="Register container image"
+        footer={
+          <>
+            <button
+              type="button"
+              className="fa-btn"
+              onClick={() => setShowRegisterImageModal(false)}
+            >
+              Cancel
+            </button>
+            <button type="submit" form="register-image-form" className="fa-btn fa-btn-primary">
+              <Plus size={14} />
+              <span>Register Image</span>
+            </button>
+          </>
+        }
+      >
+        <form
+          id="register-image-form"
+          onSubmit={handleRegisterImageSubmit}
+          style={{ display: 'flex', flexDirection: 'column', gap: '13px' }}
         >
-          <form
-            className="fa-cmd-dialog"
-            style={{ maxWidth: '660px', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleRegisterImageSubmit}
-          >
-            <div
-              style={{
-                padding: '16px 20px',
-                borderBottom: '1px solid var(--fa-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
-                <Container size={16} style={{ color: 'var(--fa-cyan)' }} />
-                <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 700 }}>
-                  Register Container Image Runtime
-                </h3>
-              </div>
-              <button
-                type="button"
-                className="fa-btn fa-btn-ghost fa-btn-sm"
-                onClick={() => setShowRegisterImageModal(false)}
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                padding: '18px 20px',
-                overflowY: 'auto',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '13px',
-              }}
-            >
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                   <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--fa-text-secondary)' }}>
@@ -3234,93 +3231,16 @@ export const TemplatesAndImagesGrid: React.FC<TemplatesAndImagesGridProps> = ({
                   }
                 />
               </label>
-            </div>
-
-            <div
-              style={{
-                padding: '13px 20px',
-                borderTop: '1px solid var(--fa-border)',
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: '9px',
-              }}
-            >
-              <button
-                type="button"
-                className="fa-btn"
-                onClick={() => setShowRegisterImageModal(false)}
-              >
-                Cancel
-              </button>
-              <button type="submit" className="fa-btn fa-btn-primary">
-                <Plus size={14} />
-                <span>Register Image</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+        </form>
+      </StudioModal>
 
       {/* Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: 'fixed',
-            right: '24px',
-            bottom: '24px',
-            zIndex: 100,
-            maxWidth: '460px',
-            padding: '12px 15px',
-            borderRadius: '12px',
-            background: 'var(--fa-bg-surface)',
-            border: `1px solid ${
-              toast.tone === 'success'
-                ? 'var(--fa-success)'
-                : toast.tone === 'warning'
-                  ? 'var(--fa-warning)'
-                  : 'var(--fa-cyan)'
-            }`,
-            boxShadow: 'var(--fa-shadow-elevated)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            color: 'var(--fa-text-primary)',
-            fontSize: '12.5px',
-            fontWeight: 500,
-          }}
-        >
-          <CheckCircle2
-            size={16}
-            style={{
-              color:
-                toast.tone === 'success'
-                  ? 'var(--fa-success)'
-                  : toast.tone === 'warning'
-                    ? 'var(--fa-warning)'
-                    : 'var(--fa-cyan)',
-              flexShrink: 0,
-            }}
-          />
-          <span style={{ flex: 1, lineHeight: 1.4 }}>{toast.message}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            aria-label="Dismiss notification"
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: 'var(--fa-text-muted)',
-              cursor: 'pointer',
-              padding: '2px',
-              display: 'inline-flex',
-            }}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
+      <ToastBanner
+        message={toast?.message ?? null}
+        tone={toast?.tone ?? 'info'}
+        title={toast?.title}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 };

@@ -23,5 +23,14 @@ export { MultimodalS3Uploader } from './MultimodalS3Uploader';
 export { MultiTierContextPipeline } from './MultiTierContextPipeline';
 export { AgentPersonaAvatarStudio } from './AgentPersonaAvatarStudio';
 
+// Reusable UI Primitives & Backend-Hydrated Studio Hook
+export * from './components';
+export { useStudioState } from './hooks/useStudioState';
+export type {
+  UseStudioStateResult,
+  StudioToastState,
+  AgentEnvMetaPatch,
+} from './hooks/useStudioState';
+
 // Unified Studio Data Types & Helpers
 export * from './studioTypes';

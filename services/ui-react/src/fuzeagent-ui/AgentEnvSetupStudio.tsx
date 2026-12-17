@@ -38,12 +38,10 @@ import {
   Wrench,
   X,
   XCircle,
-  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_SKILLS_CATALOG,
   DEFAULT_TOOLS_CATALOG,
-  buildAgentAvatarSvg,
 } from './studioTypes';
 import type {
   AgentEnvConfiguration,
@@ -54,7 +52,10 @@ import type {
 } from './studioTypes';
 import { templateRegistry } from '../services/templateRegistry';
 import type { ImageTemplate } from '../services/templateRegistry';
-import { apiClient } from '../services/api';
+import { studioApi } from '../services/studioApi';
+import type { EnvValidationResult } from '../services/studioApi';
+import { AgentAvatar, ToastBanner } from './components';
+import type { ToastTone } from './components';
 import './studio.css';
 
 export interface AgentEnvSetupStudioProps {
@@ -69,6 +70,12 @@ export interface AgentEnvSetupStudioProps {
   ) => void;
   onChatWithAgent?: (agentId: string) => void;
   onManageBrains?: (brainId?: string) => void;
+  onValidateEnv?: (
+    agentId: string,
+    envConfig: AgentEnvConfiguration
+  ) => Promise<EnvValidationResult>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onApplySandbox?: (agentId: string, envConfig: AgentEnvConfiguration) => Promise<any>;
 }
 
 type WorkbenchTab = 'memory' | 'container' | 'bootstrap' | 'tools' | 'persona';
@@ -86,8 +93,16 @@ interface PreflightCheckLog {
   timestamp: string;
 }
 
+interface PreflightSummaryMeta {
+  source: 'server' | 'local';
+  valid: boolean;
+  passed: number;
+  warnings: number;
+  errors: number;
+}
+
 interface ToastState {
-  tone: 'success' | 'info' | 'warning' | 'danger';
+  tone: ToastTone;
   title: string;
   detail?: string;
 }
@@ -222,10 +237,6 @@ function getShortImageTag(imageUri: string): string {
   if (!cleaned) return 'unassigned';
   const parts = cleaned.split('/');
   return parts[parts.length - 1] || cleaned;
-}
-
-function svgToDataUrl(svg: string): string {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
 function serializeForDiff(draft: AgentDraft): string {
@@ -432,6 +443,8 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
   onSaveAgentEnv,
   onChatWithAgent,
   onManageBrains,
+  onValidateEnv,
+  onApplySandbox,
 }) => {
   const [internalAgentId, setInternalAgentId] = useState<string>(
     selectedAgentId || agents[0]?.id || ''
@@ -455,6 +468,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
   // Bootstrap dry-run validation state
   const [isValidatingBootstrap, setIsValidatingBootstrap] = useState<boolean>(false);
   const [preflightLogs, setPreflightLogs] = useState<PreflightCheckLog[]>([]);
+  const [preflightMeta, setPreflightMeta] = useState<PreflightSummaryMeta | null>(null);
 
   // MCP server add form
   const [newMcpName, setNewMcpName] = useState<string>('');
@@ -536,6 +550,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
   const handleSelectAgent = (agentId: string) => {
     setInternalAgentId(agentId);
     setPreflightLogs([]);
+    setPreflightMeta(null);
     onSelectAgent?.(agentId);
   };
 
@@ -547,6 +562,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
       return next;
     });
     setPreflightLogs([]);
+    setPreflightMeta(null);
     showToast({
       tone: 'info',
       title: `Reverted unsaved changes for ${activeAgent.humanName}`,
@@ -589,11 +605,25 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
         delete next[activeAgent.id];
         return next;
       });
-      const res = await apiClient.launchSandbox(savedEnv.imageTemplateId || activeAgent.id);
-      const sandboxId = res?.sandboxId || `sbx_${activeAgent.id}_${Date.now().toString().slice(-4)}`;
+      const res = onApplySandbox
+        ? await onApplySandbox(activeAgent.id, savedEnv)
+        : await studioApi.applyAgentSandbox(activeAgent.id, savedEnv);
+
+      const sandboxObj =
+        res && typeof res === 'object' && 'sandbox' in res
+          ? (res as { sandbox?: { podName?: string; id?: string } }).sandbox
+          : undefined;
+      const sandboxId =
+        sandboxObj?.podName ||
+        sandboxObj?.id ||
+        (res && typeof res === 'object' && 'sandboxId' in res
+          ? String((res as { sandboxId?: unknown }).sandboxId || '')
+          : '') ||
+        `sbx_${activeAgent.id}_${Date.now().toString().slice(-4)}`;
+
       showToast({
         tone: 'success',
-        title: `Sandbox restarted for ${activeAgent.humanName}`,
+        title: `Sandbox applied & restarted for ${activeAgent.humanName}`,
         detail: `Pod ${sandboxId} live · ${savedEnv.cpuLimit} vCPU / ${savedEnv.memoryLimit} (${savedEnv.networkIsolation})`,
       });
     } catch {
@@ -709,19 +739,54 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
     });
   };
 
-  const handleDryRunValidate = () => {
+  const handleDryRunValidate = async () => {
     if (!currentDraft || !activeAgent) return;
     setIsValidatingBootstrap(true);
     setPreflightLogs([]);
+    setPreflightMeta(null);
 
-    const { env } = currentDraft;
+    const envSnapshot = cloneEnvConfig(currentDraft.env);
     const now = () => new Date().toISOString().split('T')[1].slice(0, 8);
 
-    window.setTimeout(() => {
+    try {
+      const serverResult: EnvValidationResult = onValidateEnv
+        ? await onValidateEnv(activeAgent.id, envSnapshot)
+        : await studioApi.validateAgentEnv(activeAgent.id, envSnapshot);
+
+      const mappedLogs: PreflightCheckLog[] = (serverResult.checks || []).map((chk) => ({
+        id: chk.id,
+        step: chk.label,
+        status: chk.status,
+        detail: chk.detail,
+        timestamp: now(),
+      }));
+
+      setPreflightLogs(mappedLogs);
+      setPreflightMeta({
+        source: 'server',
+        valid: serverResult.valid,
+        passed: serverResult.passed,
+        warnings: serverResult.warnings,
+        errors: serverResult.errors,
+      });
+
+      showToast({
+        tone: !serverResult.valid
+          ? 'error'
+          : serverResult.warnings > 0
+            ? 'warning'
+            : 'success',
+        title: serverResult.valid
+          ? `Preflight passed for ${activeAgent.humanName}`
+          : `Preflight found ${serverResult.errors} error(s) for ${activeAgent.humanName}`,
+        detail: `${serverResult.passed} pass · ${serverResult.warnings} warn · ${serverResult.errors} fail`,
+      });
+    } catch {
+      // Graceful local preflight validation fallback when backend is unreachable
       const logs: PreflightCheckLog[] = [];
 
       // 1. Bash syntax & shebang check
-      const script = env.setupScript.trim();
+      const script = envSnapshot.setupScript.trim();
       const hasShebang = script.startsWith('#!/bin/bash') || script.startsWith('#!/bin/sh');
       const hasSetE = /\bset\s+-[a-z]*e/.test(script);
       const doubleQuotes = (script.match(/"/g) || []).length;
@@ -749,7 +814,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
       }
 
       // 2. Rootless USER agent check
-      const dockerfile = env.dockerfileOverlay.trim();
+      const dockerfile = envSnapshot.dockerfileOverlay.trim();
       const userLines = dockerfile
         .split('\n')
         .map((l) => l.trim())
@@ -767,8 +832,8 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
       });
 
       // 3. FuzeKeys secret refs check
-      const badRefs = env.secretBindings.filter((s) => !s.secretRef.startsWith('fk_sec_'));
-      const plaintextLeakInEnv = Object.entries(env.envVars).some(
+      const badRefs = envSnapshot.secretBindings.filter((s) => !s.secretRef.startsWith('fk_sec_'));
+      const plaintextLeakInEnv = Object.entries(envSnapshot.envVars).some(
         ([k, v]) =>
           /(SECRET|TOKEN|PASSWORD|API_KEY)/i.test(k) &&
           v.length > 8 &&
@@ -779,7 +844,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
           id: 'fuzekeys',
           step: 'FuzeKeys Zero-Exposure Secret Binding Audit',
           status: 'pass',
-          detail: `Validated ${env.secretBindings.length} opaque \`fk_sec_*\` references; 0 plaintext secrets detected in envVars.`,
+          detail: `Validated ${envSnapshot.secretBindings.length} opaque \`fk_sec_*\` references; 0 plaintext secrets detected in envVars.`,
           timestamp: now(),
         });
       } else {
@@ -801,14 +866,25 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
         step: 'WS Session Relay & NetworkPolicy Handshake',
         status: hasRelay ? 'pass' : 'warn',
         detail: hasRelay
-          ? `Entrypoint attaches \`/usr/local/bin/session-relay\` for agent \`${activeAgent.id}\` under \`${env.networkIsolation}\` policy.`
+          ? `Entrypoint attaches \`/usr/local/bin/session-relay\` for agent \`${activeAgent.id}\` under \`${envSnapshot.networkIsolation}\` policy.`
           : 'No `session-relay` exec line found — live stdout streaming in Chat Studio may be unavailable.',
         timestamp: now(),
       });
 
+      const passed = logs.filter((l) => l.status === 'pass').length;
+      const warnings = logs.filter((l) => l.status === 'warn').length;
+      const errors = logs.filter((l) => l.status === 'fail').length;
       setPreflightLogs(logs);
+      setPreflightMeta({
+        source: 'local',
+        valid: errors === 0,
+        passed,
+        warnings,
+        errors,
+      });
+    } finally {
       setIsValidatingBootstrap(false);
-    }, 450);
+    }
   };
 
   const handleToggleTool = (toolId: string, enabled: boolean) => {
@@ -987,64 +1063,12 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
       }}
     >
       {/* Floating Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          style={{
-            position: 'fixed',
-            top: 76,
-            right: 28,
-            zIndex: 80,
-            maxWidth: 420,
-            padding: '12px 16px',
-            borderRadius: 12,
-            background: 'var(--fa-bg-surface)',
-            border: `1px solid ${
-              toast.tone === 'success'
-                ? 'var(--fa-success)'
-                : toast.tone === 'warning'
-                  ? 'var(--fa-warning)'
-                  : toast.tone === 'danger'
-                    ? 'var(--fa-danger)'
-                    : 'var(--fa-accent)'
-            }`,
-            boxShadow: 'var(--fa-shadow-elevated)',
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 10,
-          }}
-        >
-          {toast.tone === 'success' ? (
-            <CheckCircle2 size={18} style={{ color: 'var(--fa-success)', flexShrink: 0, marginTop: 1 }} />
-          ) : toast.tone === 'warning' ? (
-            <AlertTriangle size={18} style={{ color: 'var(--fa-warning)', flexShrink: 0, marginTop: 1 }} />
-          ) : (
-            <Zap size={18} style={{ color: 'var(--fa-accent)', flexShrink: 0, marginTop: 1 }} />
-          )}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--fa-text-primary)' }}>
-              {toast.title}
-            </div>
-            {toast.detail && (
-              <div
-                className="fa-mono"
-                style={{ fontSize: 11, color: 'var(--fa-text-secondary)', marginTop: 3 }}
-              >
-                {toast.detail}
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            className="fa-btn fa-btn-ghost fa-btn-sm"
-            onClick={() => setToast(null)}
-            aria-label="Dismiss notification"
-            style={{ padding: 4 }}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
+      <ToastBanner
+        title={toast?.detail ? toast.title : undefined}
+        message={toast ? toast.detail || toast.title : null}
+        tone={toast?.tone ?? 'info'}
+        onDismiss={() => setToast(null)}
+      />
 
       {/* ============================================================
           1. LEFT AGENT SELECTOR RAIL (250px)
@@ -1107,17 +1131,6 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
             const selected = agent.id === activeAgent.id;
             const dirty = isAgentDirty(agent);
             const effectiveImage = draftsByAgent[agent.id]?.env.imageUri || agent.imageTag;
-            const avatarUrl = svgToDataUrl(
-              buildAgentAvatarSvg(agent.humanName, agent.paletteIndex, `rail_${agent.id}`)
-            );
-            const dotClass =
-              agent.status === 'executing'
-                ? 'executing'
-                : agent.status === 'active'
-                  ? 'online'
-                  : agent.status === 'standby'
-                    ? 'standby'
-                    : 'offline';
 
             return (
               <button
@@ -1140,24 +1153,13 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
                   position: 'relative',
                 }}
               >
-                <div style={{ position: 'relative', flexShrink: 0 }}>
-                  <img
-                    src={avatarUrl}
-                    alt={agent.humanName}
-                    width={38}
-                    height={38}
-                    style={{ borderRadius: '50%', display: 'block' }}
-                  />
-                  <span
-                    className={`fa-pulse-dot ${dotClass}`}
-                    style={{
-                      position: 'absolute',
-                      bottom: 0,
-                      right: 0,
-                      border: '2px solid var(--fa-bg-surface)',
-                    }}
-                  />
-                </div>
+                <AgentAvatar
+                  name={agent.humanName}
+                  paletteIndex={agent.paletteIndex}
+                  idSeed={`rail_${agent.id}`}
+                  size="sm"
+                  status={agent.status}
+                />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span
@@ -1277,14 +1279,12 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-              <img
-                src={svgToDataUrl(
-                  buildAgentAvatarSvg(activeAgent.humanName, activeAgent.paletteIndex, `hdr_${activeAgent.id}`)
-                )}
-                alt={activeAgent.humanName}
-                width={48}
-                height={48}
-                style={{ borderRadius: '50%', flexShrink: 0 }}
+              <AgentAvatar
+                name={activeAgent.humanName}
+                paletteIndex={activeAgent.paletteIndex}
+                idSeed={`hdr_${activeAgent.id}`}
+                size="md"
+                status={activeAgent.status}
               />
               <div style={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -2584,6 +2584,8 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
                       paddingBottom: 8,
                       borderBottom: '1px solid rgba(148, 163, 184, 0.18)',
                       color: '#94a3b8',
@@ -2591,9 +2593,25 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
                     }}
                   >
                     <span>fuzeagent-preflight --agent {activeAgent.id} --dry-run</span>
-                    <span>
-                      {preflightLogs.filter((l) => l.status === 'pass').length}/{preflightLogs.length} passed
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {preflightMeta && (
+                        <span
+                          className={`fa-chip ${preflightMeta.source === 'server' ? 'cyan' : ''}`}
+                          style={{ fontSize: 10, padding: '1px 7px' }}
+                        >
+                          {preflightMeta.source === 'server' ? 'Server Validation' : 'Local Fallback'}
+                        </span>
+                      )}
+                      <span style={{ color: '#34d399' }}>
+                        {preflightLogs.filter((l) => l.status === 'pass').length} pass
+                      </span>
+                      <span style={{ color: '#f5a623' }}>
+                        {preflightLogs.filter((l) => l.status === 'warn').length} warn
+                      </span>
+                      <span style={{ color: '#f26b7a' }}>
+                        {preflightLogs.filter((l) => l.status === 'fail').length} fail
+                      </span>
+                    </div>
                   </div>
                   {preflightLogs.map((log) => (
                     <div

@@ -1,0 +1,802 @@
+import axios from 'axios';
+import type { AxiosInstance } from 'axios';
+import { authHeader, getToken } from '../lib/security/client';
+import type {
+  AgentEnvConfiguration,
+  HumanCounterpart,
+  StudioAgent,
+  StudioSquad,
+} from '../fuzeagent-ui/studioTypes';
+import type {
+  AgentBlueprintTemplate,
+  ImageTemplate,
+} from './templateRegistry';
+
+const IS_LOCAL =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+/**
+ * Orchestrator API base URL.
+ * - Local dev (localhost / 127.0.0.1): direct to FastAPI on port 8000.
+ * - Production / FuzeFront MFE ingress: proxied via /apps/fuzeagent/api.
+ */
+export const ORCHESTRATOR_API_BASE = IS_LOCAL
+  ? 'http://localhost:8000/api'
+  : '/apps/fuzeagent/api';
+
+/**
+ * Dedicated axios instance for FuzeAgent Studio 3.0 APIs.
+ * Attaches FuzeFront bearer auth headers on every outbound request.
+ */
+export const studioHttp: AxiosInstance = axios.create({
+  baseURL: ORCHESTRATOR_API_BASE,
+  timeout: 15000,
+  headers: {
+    Accept: 'application/json',
+  },
+});
+
+studioHttp.interceptors.request.use((config) => {
+  const auth = authHeader();
+  if (auth.Authorization) {
+    if (
+      config.headers &&
+      typeof (config.headers as { set?: unknown }).set === 'function'
+    ) {
+      (config.headers as { set: (name: string, value: string) => void }).set(
+        'Authorization',
+        auth.Authorization
+      );
+    } else {
+      config.headers = Object.assign(config.headers ?? {}, auth);
+    }
+  }
+  return config;
+});
+
+// ---------------------------------------------------------------------------
+// Strongly-Typed Studio 3.0 API Contracts
+// ---------------------------------------------------------------------------
+
+export interface StudioStats {
+  total_agents?: number;
+  active_agents?: number;
+  executing_agents?: number;
+  total_humans?: number;
+  total_squads?: number;
+  total_blueprints?: number;
+  total_tasks?: number;
+  running_tasks?: number;
+  [key: string]: number | string | undefined;
+}
+
+export interface StudioTaskRecord {
+  id: string;
+  title: string;
+  description: string;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string;
+  executionMode: string;
+  memoryScope: string;
+  assignedPods: string[];
+  assignedAgentId?: string;
+  assignedAgentName?: string;
+  status: 'pending' | 'queued' | 'running' | 'in_progress' | 'completed' | 'failed' | string;
+  progress: number;
+  branch?: string;
+  logs: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioBootstrapResponse {
+  organization_id: string;
+  squads: StudioSquad[];
+  humans: HumanCounterpart[];
+  agents: StudioAgent[];
+  blueprints: AgentBlueprintTemplate[];
+  tasks: StudioTaskRecord[];
+  stats: StudioStats;
+  storage_mode: string;
+}
+
+export interface EnvValidationCheck {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface EnvValidationResult {
+  valid: boolean;
+  passed: number;
+  warnings: number;
+  errors: number;
+  checks: EnvValidationCheck[];
+}
+
+export interface StudioChatToolCall {
+  id?: string;
+  toolName: string;
+  command?: string;
+  durationMs?: number;
+  status?: 'success' | 'running' | 'error' | string;
+  output?: string;
+}
+
+export interface StudioChatRagCitation {
+  brainId: string;
+  tierLabel?: string;
+  score?: number;
+  snippet?: string;
+}
+
+export interface StudioChatDelegation {
+  agentId: string;
+  mention?: string;
+  agentName: string;
+  roleTitle?: string;
+  task: string;
+  status: 'completed' | 'running' | 'queued' | string;
+  progress?: number;
+}
+
+export interface StudioChatMessage {
+  id: string;
+  threadId: string;
+  role: 'user' | 'assistant' | 'orchestrator' | 'system';
+  senderName: string;
+  senderRole?: string;
+  content: string;
+  timestamp: string;
+  thoughtSteps?: string[];
+  toolCalls?: StudioChatToolCall[];
+  ragCitations?: StudioChatRagCitation[];
+  delegations?: StudioChatDelegation[];
+}
+
+export interface StudioChatSendResponse {
+  user_message: StudioChatMessage;
+  reply_message: StudioChatMessage;
+  created_tasks: StudioTaskRecord[];
+  promoted_insights: Array<{
+    id?: string;
+    tier?: string;
+    brain_id?: string;
+    summary?: string;
+    content?: string;
+    [key: string]: unknown;
+  }>;
+}
+
+export interface S3AssetRecord {
+  key: string;
+  filename: string;
+  s3_uri: string;
+  bucket: string;
+  brain_id: string;
+  category: string;
+  size_bytes: number;
+  content_type: string;
+  etag: string;
+  uploaded_at: string;
+  vector_chunks: number;
+}
+
+export interface S3QuotaResponse {
+  organization_id: string;
+  bucket_name: string;
+  used_bytes: number;
+  used_mb: number;
+  quota_bytes: number;
+  quota_mb: number;
+  percentage_used: number;
+  file_count: number;
+  remaining_bytes: number;
+}
+
+export interface S3MultipartInitPayload {
+  organization_id?: string;
+  brain_id: string;
+  filename: string;
+  total_size_bytes: number;
+  content_type?: string;
+  category?: string;
+}
+
+export interface S3MultipartCompletePayload {
+  organization_id?: string;
+  s3_key: string;
+  upload_id: string;
+  parts: Array<{ PartNumber: number; ETag: string }>;
+}
+
+export interface S3DirectUploadPayload {
+  organization_id?: string;
+  brain_id: string;
+  filename: string;
+  content_type?: string;
+  category?: string;
+  content?: string;
+  content_text?: string;
+  content_base64?: string;
+  file?: File | Blob;
+}
+
+export interface S3RangeDownloadResult {
+  status: number;
+  contentRange: string;
+  etag: string;
+  bytesLength: number;
+  previewText: string;
+  latencyMs: number;
+}
+
+export interface AgentEnvSavePayload {
+  envConfig: AgentEnvConfiguration;
+  humanCounterpartId?: string;
+  imageTag?: string;
+  model?: string;
+  organization_id?: string;
+}
+
+export interface CreateStudioTaskPayload {
+  title: string;
+  description: string;
+  priority?: StudioTaskRecord['priority'];
+  executionMode?: string;
+  memoryScope?: string;
+  assignedPods?: string[];
+  assignedAgentId?: string;
+  assignedAgentName?: string;
+  branch?: string;
+  organization_id?: string;
+}
+
+export interface SendStudioChatPayload {
+  threadId?: string;
+  thread_id?: string;
+  content: string;
+  mention_agent_ids?: string[];
+  senderName?: string;
+  senderRole?: string;
+  agentId?: string;
+  organization_id?: string;
+  autoPromoteMemory?: boolean;
+}
+
+export interface KanikoBuildResponse {
+  status: string;
+  build_id?: string;
+  template_id?: string;
+  destination_image?: string;
+  logs?: string[];
+  [key: string]: unknown;
+}
+
+export interface SandboxLaunchResponse {
+  status?: string;
+  success?: boolean;
+  sandboxId?: string;
+  sandbox?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Internal Helpers
+// ---------------------------------------------------------------------------
+
+function extractList<T>(data: unknown, fallbackKey?: string): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (data && typeof data === 'object' && fallbackKey) {
+    const candidate = (data as Record<string, unknown>)[fallbackKey];
+    if (Array.isArray(candidate)) return candidate as T[];
+  }
+  return [];
+}
+
+function decodeRangeBuffer(data: unknown): { bytesLength: number; previewText: string } {
+  if (data instanceof ArrayBuffer) {
+    const bytes = new Uint8Array(data);
+    const previewBytes = bytes.slice(0, 1024);
+    const previewText =
+      typeof TextDecoder !== 'undefined'
+        ? new TextDecoder('utf-8', { fatal: false }).decode(previewBytes)
+        : Array.from(previewBytes, (b) => String.fromCharCode(b)).join('');
+    return { bytesLength: bytes.byteLength, previewText };
+  }
+  if (data instanceof Uint8Array) {
+    const previewBytes = data.slice(0, 1024);
+    const previewText =
+      typeof TextDecoder !== 'undefined'
+        ? new TextDecoder('utf-8', { fatal: false }).decode(previewBytes)
+        : Array.from(previewBytes, (b) => String.fromCharCode(b)).join('');
+    return { bytesLength: data.byteLength, previewText };
+  }
+  if (typeof data === 'string') {
+    return { bytesLength: data.length, previewText: data.slice(0, 1024) };
+  }
+  if (data !== null && data !== undefined) {
+    const serialized = JSON.stringify(data);
+    return { bytesLength: serialized.length, previewText: serialized.slice(0, 1024) };
+  }
+  return { bytesLength: 0, previewText: '' };
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function normalizeTaskStatus(
+  status?: string
+): 'pending' | 'in_progress' | 'completed' | 'failed' | undefined {
+  if (!status) return undefined;
+  if (status === 'running') return 'in_progress';
+  if (status === 'queued') return 'pending';
+  if (
+    status === 'pending' ||
+    status === 'in_progress' ||
+    status === 'completed' ||
+    status === 'failed'
+  ) {
+    return status;
+  }
+  return 'in_progress';
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('Failed reading file'));
+      reader.readAsDataURL(blob);
+    });
+  }
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return typeof btoa === 'function' ? btoa(binary) : '';
+}
+
+// ---------------------------------------------------------------------------
+// Typed Studio API Client
+// ---------------------------------------------------------------------------
+
+export const studioApi = {
+  // Bootstrap
+  async bootstrap(organizationId = 'org_default'): Promise<StudioBootstrapResponse> {
+    const res = await studioHttp.get<StudioBootstrapResponse>('/studio/bootstrap', {
+      params: { organization_id: organizationId },
+    });
+    return res.data;
+  },
+
+  // Humans
+  async listHumans(organizationId = 'org_default'): Promise<HumanCounterpart[]> {
+    const res = await studioHttp.get('/studio/humans', {
+      params: { organization_id: organizationId },
+    });
+    return extractList<HumanCounterpart>(res.data, 'humans');
+  },
+
+  async createHuman(human: Partial<HumanCounterpart>): Promise<HumanCounterpart> {
+    const res = await studioHttp.post<HumanCounterpart | { human: HumanCounterpart }>(
+      '/studio/humans',
+      human
+    );
+    return 'human' in res.data ? res.data.human : res.data;
+  },
+
+  async updateHuman(
+    id: string,
+    patch: Partial<HumanCounterpart>
+  ): Promise<HumanCounterpart> {
+    const res = await studioHttp.put<HumanCounterpart | { human: HumanCounterpart }>(
+      `/studio/humans/${encodeURIComponent(id)}`,
+      patch
+    );
+    return 'human' in res.data ? res.data.human : res.data;
+  },
+
+  async deleteHuman(id: string): Promise<{ deleted: boolean; id: string }> {
+    const res = await studioHttp.delete<{ deleted?: boolean; id?: string }>(
+      `/studio/humans/${encodeURIComponent(id)}`
+    );
+    return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? id };
+  },
+
+  // Squads
+  async listSquads(organizationId = 'org_default'): Promise<StudioSquad[]> {
+    const res = await studioHttp.get('/studio/squads', {
+      params: { organization_id: organizationId },
+    });
+    return extractList<StudioSquad>(res.data, 'squads');
+  },
+
+  async createSquad(squad: Partial<StudioSquad>): Promise<StudioSquad> {
+    const res = await studioHttp.post<StudioSquad | { squad: StudioSquad }>(
+      '/studio/squads',
+      squad
+    );
+    return 'squad' in res.data ? res.data.squad : res.data;
+  },
+
+  // Agents
+  async listAgents(organizationId = 'org_default'): Promise<StudioAgent[]> {
+    const res = await studioHttp.get('/studio/agents', {
+      params: { organization_id: organizationId },
+    });
+    return extractList<StudioAgent>(res.data, 'agents');
+  },
+
+  async createAgent(agent: Partial<StudioAgent>): Promise<StudioAgent> {
+    const res = await studioHttp.post<StudioAgent | { agent: StudioAgent }>(
+      '/studio/agents',
+      agent
+    );
+    return 'agent' in res.data ? res.data.agent : res.data;
+  },
+
+  async updateAgent(
+    id: string,
+    patch: Partial<StudioAgent>
+  ): Promise<StudioAgent> {
+    const res = await studioHttp.put<StudioAgent | { agent: StudioAgent }>(
+      `/studio/agents/${encodeURIComponent(id)}`,
+      patch
+    );
+    return 'agent' in res.data ? res.data.agent : res.data;
+  },
+
+  async deleteAgent(id: string): Promise<{ deleted: boolean; id: string }> {
+    const res = await studioHttp.delete<{ deleted?: boolean; id?: string }>(
+      `/studio/agents/${encodeURIComponent(id)}`
+    );
+    return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? id };
+  },
+
+  // Agent Environment & Sandbox Configuration
+  async getAgentEnv(agentId: string): Promise<AgentEnvConfiguration> {
+    const res = await studioHttp.get<
+      AgentEnvConfiguration | { envConfig: AgentEnvConfiguration }
+    >(`/studio/agents/${encodeURIComponent(agentId)}/env`);
+    return 'envConfig' in res.data ? res.data.envConfig : res.data;
+  },
+
+  async saveAgentEnv(
+    agentId: string,
+    payload: AgentEnvSavePayload
+  ): Promise<{ status: string; agent?: StudioAgent; envConfig: AgentEnvConfiguration }> {
+    const res = await studioHttp.put<
+      StudioAgent | { status?: string; agent?: StudioAgent; envConfig?: AgentEnvConfiguration }
+    >(`/studio/agents/${encodeURIComponent(agentId)}/env`, payload);
+    const data = res.data;
+    const isDirectAgent =
+      Boolean(data) &&
+      typeof data === 'object' &&
+      'id' in data &&
+      'humanName' in data;
+    const agent = isDirectAgent
+      ? (data as StudioAgent)
+      : (data as { agent?: StudioAgent })?.agent;
+    const envConfig =
+      agent?.envConfig ??
+      (data as { envConfig?: AgentEnvConfiguration })?.envConfig ??
+      payload.envConfig;
+    return {
+      status: isDirectAgent ? 'saved' : ((data as { status?: string })?.status ?? 'saved'),
+      agent,
+      envConfig,
+    };
+  },
+
+  async validateAgentEnv(
+    agentId: string,
+    envConfig: AgentEnvConfiguration
+  ): Promise<EnvValidationResult> {
+    const res = await studioHttp.post<EnvValidationResult>(
+      `/studio/agents/${encodeURIComponent(agentId)}/env/validate`,
+      { envConfig }
+    );
+    return res.data;
+  },
+
+  async applyAgentSandbox(
+    agentId: string,
+    envConfig: AgentEnvConfiguration
+  ): Promise<Record<string, unknown>> {
+    const res = await studioHttp.post<Record<string, unknown>>(
+      `/studio/agents/${encodeURIComponent(agentId)}/sandbox/apply`,
+      { envConfig }
+    );
+    return res.data;
+  },
+
+  // Agent Blueprints
+  async listBlueprints(organizationId = 'org_default'): Promise<AgentBlueprintTemplate[]> {
+    const res = await studioHttp.get('/studio/blueprints', {
+      params: { organization_id: organizationId },
+    });
+    return extractList<AgentBlueprintTemplate>(res.data, 'blueprints');
+  },
+
+  async createBlueprint(
+    bp: Partial<AgentBlueprintTemplate>
+  ): Promise<AgentBlueprintTemplate> {
+    const res = await studioHttp.post<
+      AgentBlueprintTemplate | { blueprint: AgentBlueprintTemplate }
+    >('/studio/blueprints', bp);
+    return 'blueprint' in res.data ? res.data.blueprint : res.data;
+  },
+
+  async deleteBlueprint(id: string): Promise<{ deleted: boolean; id: string }> {
+    const res = await studioHttp.delete<{ deleted?: boolean; id?: string }>(
+      `/studio/blueprints/${encodeURIComponent(id)}`
+    );
+    return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? id };
+  },
+
+  // Foundation Image Templates, Kaniko Builds & Sandboxes
+  async listImageTemplates(): Promise<ImageTemplate[]> {
+    const res = await studioHttp.get('/templates');
+    return extractList<ImageTemplate>(res.data, 'templates');
+  },
+
+  async saveImageTemplate(
+    tmpl: ImageTemplate
+  ): Promise<{ status: string; template: ImageTemplate }> {
+    const res = await studioHttp.post<{ status?: string; template?: ImageTemplate }>(
+      '/templates',
+      tmpl
+    );
+    return {
+      status: res.data?.status ?? 'saved',
+      template: res.data?.template ?? tmpl,
+    };
+  },
+
+  async triggerKanikoBuild(templateId: string): Promise<KanikoBuildResponse> {
+    const res = await studioHttp.post<KanikoBuildResponse>(
+      `/templates/${encodeURIComponent(templateId)}/build`
+    );
+    return res.data;
+  },
+
+  async launchSandbox(
+    templateId: string,
+    agentName?: string
+  ): Promise<SandboxLaunchResponse> {
+    const res = await studioHttp.post<SandboxLaunchResponse>('/sandboxes/launch', {
+      templateId,
+      ...(agentName ? { agentName } : {}),
+    });
+    return res.data;
+  },
+
+  // Studio Tasks
+  async listTasks(organizationId = 'org_default'): Promise<StudioTaskRecord[]> {
+    const res = await studioHttp.get('/studio/tasks', {
+      params: { organization_id: organizationId },
+    });
+    return extractList<StudioTaskRecord>(res.data, 'tasks');
+  },
+
+  async createTask(payload: CreateStudioTaskPayload): Promise<StudioTaskRecord> {
+    const res = await studioHttp.post<StudioTaskRecord | { task: StudioTaskRecord }>(
+      '/studio/tasks',
+      payload
+    );
+    return 'task' in res.data ? res.data.task : res.data;
+  },
+
+  async updateTask(
+    taskId: string,
+    patch: Partial<StudioTaskRecord>
+  ): Promise<StudioTaskRecord> {
+    const normalizedPatch = {
+      ...patch,
+      ...(patch.status ? { status: normalizeTaskStatus(patch.status) } : {}),
+    };
+    const res = await studioHttp.patch<StudioTaskRecord | { task: StudioTaskRecord }>(
+      `/studio/tasks/${encodeURIComponent(taskId)}`,
+      normalizedPatch
+    );
+    return 'task' in res.data ? res.data.task : res.data;
+  },
+
+  async deleteTask(taskId: string): Promise<{ deleted: boolean; id: string }> {
+    const res = await studioHttp.delete<{ deleted?: boolean; id?: string }>(
+      `/studio/tasks/${encodeURIComponent(taskId)}`
+    );
+    return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? taskId };
+  },
+
+  // Studio Chat Threads
+  async listChatMessages(threadId: string): Promise<StudioChatMessage[]> {
+    const res = await studioHttp.get(
+      `/studio/chat/${encodeURIComponent(threadId)}/messages`
+    );
+    return extractList<StudioChatMessage>(res.data, 'messages');
+  },
+
+  async sendChatMessage(
+    payload: SendStudioChatPayload
+  ): Promise<StudioChatSendResponse> {
+    const threadId = payload.thread_id || payload.threadId || 'orchestrator';
+    const res = await studioHttp.post<StudioChatSendResponse>('/studio/chat/send', {
+      thread_id: threadId,
+      content: payload.content,
+      ...(payload.mention_agent_ids ? { mention_agent_ids: payload.mention_agent_ids } : {}),
+      ...(payload.organization_id ? { organization_id: payload.organization_id } : {}),
+    });
+    return res.data;
+  },
+
+  async clearChatMessages(threadId: string): Promise<{ cleared: boolean; threadId: string }> {
+    const res = await studioHttp.delete<{ cleared?: boolean; threadId?: string }>(
+      `/studio/chat/${encodeURIComponent(threadId)}/messages`
+    );
+    return { cleared: res.data?.cleared ?? true, threadId: res.data?.threadId ?? threadId };
+  },
+
+  // Multimodal S3 Storage & Byte-Range Streaming
+  async getS3Quota(orgId = 'org_default'): Promise<S3QuotaResponse> {
+    const res = await studioHttp.get<S3QuotaResponse>('/s3/quota', {
+      params: { organization_id: orgId },
+    });
+    return res.data;
+  },
+
+  async listS3Assets(orgId = 'org_default', brainId?: string): Promise<S3AssetRecord[]> {
+    const res = await studioHttp.get('/s3/assets', {
+      params: {
+        organization_id: orgId,
+        ...(brainId ? { brain_id: brainId } : {}),
+      },
+    });
+    return extractList<S3AssetRecord>(res.data, 'assets');
+  },
+
+  async initiateS3Multipart(
+    payload: S3MultipartInitPayload
+  ): Promise<Record<string, unknown>> {
+    const res = await studioHttp.post<Record<string, unknown>>(
+      '/s3/multipart/initiate',
+      payload
+    );
+    return res.data;
+  },
+
+  async completeS3Multipart(
+    payload: S3MultipartCompletePayload
+  ): Promise<Record<string, unknown>> {
+    const res = await studioHttp.post<Record<string, unknown>>(
+      '/s3/multipart/complete',
+      payload
+    );
+    return res.data;
+  },
+
+  async uploadS3Direct(
+    payload: S3DirectUploadPayload | FormData
+  ): Promise<S3AssetRecord | Record<string, unknown>> {
+    if (typeof FormData !== 'undefined' && payload instanceof FormData) {
+      const formFile = payload.get('file');
+      const filename =
+        (typeof payload.get('filename') === 'string' && String(payload.get('filename'))) ||
+        (formFile instanceof File ? formFile.name : 'upload.bin');
+      const body: Record<string, unknown> = {
+        organization_id: String(payload.get('organization_id') || 'org_default'),
+        brain_id: String(payload.get('brain_id') || 'brain_org_global'),
+        filename,
+        category: String(payload.get('category') || 'artifacts'),
+        content_type:
+          (formFile instanceof Blob && formFile.type) ||
+          String(payload.get('content_type') || 'application/octet-stream'),
+      };
+      if (formFile instanceof Blob) {
+        body.content_base64 = await blobToBase64(formFile);
+      } else if (typeof formFile === 'string') {
+        body.content_text = formFile;
+      }
+      const res = await studioHttp.post<S3AssetRecord | Record<string, unknown>>(
+        '/s3/upload',
+        body
+      );
+      return res.data;
+    }
+
+    const typedPayload = payload as S3DirectUploadPayload;
+    const body: Record<string, unknown> = {
+      organization_id: typedPayload.organization_id ?? 'org_default',
+      brain_id: typedPayload.brain_id,
+      filename: typedPayload.filename,
+      content_type:
+        typedPayload.content_type ??
+        (typedPayload.file instanceof Blob && typedPayload.file.type
+          ? typedPayload.file.type
+          : 'application/octet-stream'),
+      category: typedPayload.category ?? 'artifacts',
+    };
+
+    if (typedPayload.content_base64) {
+      body.content_base64 = typedPayload.content_base64;
+    } else if (typedPayload.content_text ?? typedPayload.content) {
+      body.content_text = typedPayload.content_text ?? typedPayload.content;
+    } else if (typedPayload.file instanceof Blob) {
+      body.content_base64 = await blobToBase64(typedPayload.file);
+    }
+
+    const res = await studioHttp.post<S3AssetRecord | Record<string, unknown>>(
+      '/s3/upload',
+      body
+    );
+    return res.data;
+  },
+
+  async downloadS3Range(
+    s3Key: string,
+    startByte: number,
+    endByte: number,
+    orgId = 'org_default'
+  ): Promise<S3RangeDownloadResult> {
+    const started = nowMs();
+    const res = await studioHttp.get<ArrayBuffer>('/s3/download', {
+      params: {
+        s3_key: s3Key,
+        key: s3Key,
+        organization_id: orgId,
+      },
+      headers: {
+        Range: `bytes=${startByte}-${endByte}`,
+      },
+      responseType: 'arraybuffer',
+      validateStatus: (status) => status >= 200 && status < 400,
+    });
+    const latencyMs = Math.max(1, Math.round(nowMs() - started));
+    const { bytesLength, previewText } = decodeRangeBuffer(res.data);
+    const headers = res.headers ?? {};
+    const contentRange =
+      String(headers['content-range'] ?? headers['Content-Range'] ?? '') ||
+      `bytes ${startByte}-${Math.max(startByte, startByte + bytesLength - 1)}/*`;
+    const etag = String(headers['etag'] ?? headers['ETag'] ?? '');
+
+    return {
+      status: res.status,
+      contentRange,
+      etag,
+      bytesLength,
+      previewText,
+      latencyMs,
+    };
+  },
+
+  // Authenticated WebSocket URL builder
+  getWebSocketUrl(path = '/ws/multi-agent'): string {
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    let base: string;
+    if (IS_LOCAL) {
+      base = `ws://localhost:8000/api${normalizedPath}`;
+    } else if (typeof window !== 'undefined') {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      base = `${protocol}//${window.location.host}/apps/fuzeagent/api${normalizedPath}`;
+    } else {
+      base = `ws://localhost:8000/api${normalizedPath}`;
+    }
+
+    const token = getToken();
+    if (!token) return base;
+    const separator = base.includes('?') ? '&' : '?';
+    return `${base}${separator}token=${encodeURIComponent(token)}`;
+  },
+};

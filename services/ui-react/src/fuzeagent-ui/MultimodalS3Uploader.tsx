@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { apiClient as apiService } from '../services/api';
+import { studioApi } from '../services/studioApi';
+import type { S3AssetRecord } from '../services/studioApi';
+import { ToastBanner } from './components';
+import type { ToastTone } from './components';
 import {
   HardDrive,
   UploadCloud,
@@ -18,6 +22,7 @@ import {
   X,
   Activity,
   ShieldAlert,
+  RefreshCw,
 } from 'lucide-react';
 
 export interface S3MultipartPart {
@@ -76,6 +81,7 @@ export interface RangeInspectionResult {
   latencyMs: number;
   timestamp: string;
   previewHex: string;
+  source?: 'live' | 'fallback';
 }
 
 export interface MultimodalS3UploaderProps {
@@ -129,6 +135,61 @@ function inferCategory(mime: string, name: string): S3UploadJob['category'] {
     return 'Vector Embeddings';
   }
   return 'Documents';
+}
+
+function normalizeAssetCategory(
+  category: string | undefined,
+  contentType: string,
+  filename: string
+): S3UploadJob['category'] {
+  if (
+    category === 'Documents' ||
+    category === 'Media & Video' ||
+    category === 'Vector Embeddings' ||
+    category === 'Agent Avatars'
+  ) {
+    return category;
+  }
+  const lower = (category || '').toLowerCase();
+  if (lower.includes('media') || lower.includes('video') || lower.includes('audio')) {
+    return 'Media & Video';
+  }
+  if (lower.includes('avatar')) {
+    return 'Agent Avatars';
+  }
+  if (lower.includes('vector') || lower.includes('embed')) {
+    return 'Vector Embeddings';
+  }
+  return inferCategory(contentType, filename);
+}
+
+function mapAssetRecordToJob(asset: S3AssetRecord, bucketFallback: string): S3UploadJob {
+  const filename = asset.filename || asset.key.split('/').pop() || asset.key;
+  const sizeBytes = Math.max(1, Number(asset.size_bytes) || 1024);
+  const contentType = asset.content_type || 'application/octet-stream';
+  const category = normalizeAssetCategory(asset.category, contentType, filename);
+  const bucket = asset.bucket || bucketFallback || 'fuzeagent-org-default';
+  const s3Uri = asset.s3_uri || `s3://${bucket}/${asset.key}`;
+
+  return {
+    id: `s3_${asset.key}`,
+    uploadId: `s3_obj_${(asset.etag || filename).replace(/[^a-zA-Z0-9]/g, '').slice(0, 10) || 'synced'}`,
+    filename,
+    sizeBytes,
+    contentType,
+    category,
+    s3Key: asset.key,
+    s3Uri,
+    status: 'completed',
+    parts: buildInitialParts(sizeBytes, filename, true),
+    pipelineStage: 'neo4j_graph',
+    chunksCreated:
+      typeof asset.vector_chunks === 'number' && asset.vector_chunks > 0
+        ? asset.vector_chunks
+        : Math.max(4, Math.ceil(sizeBytes / (380 * 1024))),
+    etagFinal: asset.etag || computeDeterministicETag(filename, 1),
+    startedAt: asset.uploaded_at || 'Synced from S3',
+  };
 }
 
 function formatBytes(bytes: number): string {
@@ -236,45 +297,89 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
   const [simulateNearQuota, setSimulateNearQuota] = useState(false);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('ALL');
   const [rangeInspection, setRangeInspection] = useState<RangeInspectionResult | null>(null);
+  const [rangeLoadingId, setRangeLoadingId] = useState<string | null>(null);
   const [selectedByteRange, setSelectedByteRange] = useState<string>('bytes=0-5242879');
+  const [isSyncingS3, setIsSyncingS3] = useState(false);
+  const [toast, setToast] = useState<{ tone: ToastTone; title: string; message: string } | null>(
+    null
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const finalizedUploadIdsRef = useRef<Set<string>>(new Set());
 
-  // Sync S3 quota from backend API
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
+  const refreshQuotaAndAssets = useCallback(async () => {
+    setIsSyncingS3(true);
+    let resolvedBucket = 'fuzeagent-org-default';
+
+    // 1. Refresh S3 quota from Studio 3.0 API (with legacy apiService fallback)
+    try {
+      let res: Partial<S3QuotaState> | null = null;
       try {
-        const res = await apiService.getS3StorageQuota(organizationId);
-        if (mounted && res && typeof res.quota_bytes === 'number') {
-          setQuota({
-            organization_id: res.organization_id || organizationId,
-            bucket_name: res.bucket_name || 'fuzeagent-org-default',
-            used_bytes: res.used_bytes ?? 1310000000,
-            used_mb: res.used_mb ?? 1249.3,
-            quota_bytes: res.quota_bytes || FIVE_GB,
-            quota_mb: res.quota_mb || 5120,
-            percentage_used:
-              typeof res.percentage_used === 'number'
-                ? res.percentage_used
-                : Number((((res.used_bytes ?? 1310000000) / (res.quota_bytes || FIVE_GB)) * 100).toFixed(1)),
-            file_count: res.file_count ?? 14,
-            remaining_bytes: res.remaining_bytes ?? FIVE_GB - (res.used_bytes ?? 1310000000),
-          });
-        }
+        res = await studioApi.getS3Quota(organizationId);
       } catch {
-        // Fallback already initialized
+        res = await apiService.getS3StorageQuota(organizationId);
       }
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, [organizationId]);
+      if (res && typeof res.quota_bytes === 'number') {
+        resolvedBucket = res.bucket_name || 'fuzeagent-org-default';
+        setQuota({
+          organization_id: res.organization_id || organizationId,
+          bucket_name: resolvedBucket,
+          used_bytes: res.used_bytes ?? 1310000000,
+          used_mb: res.used_mb ?? 1249.3,
+          quota_bytes: res.quota_bytes || FIVE_GB,
+          quota_mb: res.quota_mb || 5120,
+          percentage_used:
+            typeof res.percentage_used === 'number'
+              ? res.percentage_used
+              : Number((((res.used_bytes ?? 1310000000) / (res.quota_bytes || FIVE_GB)) * 100).toFixed(1)),
+          file_count: res.file_count ?? 14,
+          remaining_bytes: res.remaining_bytes ?? FIVE_GB - (res.used_bytes ?? 1310000000),
+        });
+      }
+    } catch {
+      // Fallback quota already initialized
+    }
 
-  // Update S3 key prefixes if brainId changes
+    // 2. Hydrate Multimodal Asset Gallery from Studio 3.0 S3 API
+    try {
+      const assets = await studioApi.listS3Assets(organizationId, brainId);
+      if (Array.isArray(assets) && assets.length > 0) {
+        const mappedAssets = assets.map(a => mapAssetRecordToJob(a, resolvedBucket));
+        const remoteKeys = new Set(mappedAssets.map(a => a.s3Key));
+        const remoteNames = new Set(mappedAssets.map(a => a.filename));
+        setJobs(prev => {
+          const activeInFlight = prev.filter(
+            j => (j.status === 'uploading' || j.status === 'paused') && !remoteKeys.has(j.s3Key)
+          );
+          const preservedDefaults = prev.filter(
+            j =>
+              j.status === 'completed' &&
+              !j.id.startsWith('s3_') &&
+              !remoteKeys.has(j.s3Key) &&
+              !remoteNames.has(j.filename)
+          );
+          return [...activeInFlight, ...mappedAssets, ...preservedDefaults];
+        });
+      }
+    } catch {
+      // Offline / unit-test mode: keep initial showcase jobs intact
+    } finally {
+      setIsSyncingS3(false);
+    }
+  }, [organizationId, brainId]);
+
+  // Initial sync of S3 quota & Multimodal Asset Gallery on mount / org or brain change
+  useEffect(() => {
+    void refreshQuotaAndAssets();
+  }, [refreshQuotaAndAssets]);
+
+  // Update S3 key prefixes for local showcase jobs if brainId changes (preserve real S3 asset keys)
   useEffect(() => {
     setJobs(prev =>
       prev.map(job => {
+        if (job.id.startsWith('s3_')) {
+          return job;
+        }
         const subFolder =
           job.category === 'Media & Video'
             ? 'media'
@@ -291,12 +396,50 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
     );
   }, [brainId, quota.bucket_name]);
 
+  const finalizeMultipartJob = useCallback(
+    async (finishedJob: S3UploadJob) => {
+      const completePayload = {
+        organization_id: organizationId,
+        s3_key: finishedJob.s3Key,
+        upload_id: finishedJob.uploadId,
+        parts: finishedJob.parts.map(p => ({
+          PartNumber: p.PartNumber,
+          ETag: p.ETag || computeDeterministicETag(finishedJob.filename, p.PartNumber),
+        })),
+      };
+
+      try {
+        await studioApi.completeS3Multipart(completePayload);
+      } catch {
+        try {
+          await apiService.completeS3MultipartUpload(completePayload);
+        } catch {
+          // Handled gracefully in standalone/mock mode
+        }
+      }
+
+      if (onAssetIngested) {
+        onAssetIngested(finishedJob);
+      }
+
+      await refreshQuotaAndAssets();
+      setToast({
+        tone: 'success',
+        title: 'Multipart Upload Complete',
+        message: `${finishedJob.filename} persisted to S3 (${finishedJob.parts.length} parts) — quota & gallery refreshed.`,
+      });
+    },
+    [organizationId, onAssetIngested, refreshQuotaAndAssets]
+  );
+
   // Active chunk streaming timer for any uploading jobs
   useEffect(() => {
     const hasActiveUploads = jobs.some(j => j.status === 'uploading');
     if (!hasActiveUploads) return;
 
     const timer = setInterval(() => {
+      const newlyFinished: S3UploadJob[] = [];
+
       setJobs(prevJobs =>
         prevJobs.map(job => {
           if (job.status !== 'uploading') return job;
@@ -340,21 +483,6 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
 
           if (allDone) {
             const finalEtag = `"${computeDeterministicETag(job.filename, 99).replace(/"/g, '').slice(0, 24)}-${nextParts.length}"`;
-            // Fire completeS3MultipartUpload asynchronously
-            apiService
-              .completeS3MultipartUpload({
-                organization_id: organizationId,
-                s3_key: job.s3Key,
-                upload_id: job.uploadId,
-                parts: nextParts.map(p => ({
-                  PartNumber: p.PartNumber,
-                  ETag: p.ETag || computeDeterministicETag(job.filename, p.PartNumber),
-                })),
-              })
-              .catch(() => {
-                // Handled gracefully in standalone/mock mode
-              });
-
             const finishedJob: S3UploadJob = {
               ...job,
               status: 'completed',
@@ -362,8 +490,9 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
               pipelineStage: 'neo4j_graph',
               etagFinal: finalEtag,
             };
-            if (onAssetIngested) {
-              onAssetIngested(finishedJob);
+            if (!finalizedUploadIdsRef.current.has(job.id)) {
+              finalizedUploadIdsRef.current.add(job.id);
+              newlyFinished.push(finishedJob);
             }
             return finishedJob;
           }
@@ -375,14 +504,18 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
           };
         })
       );
+
+      for (const finished of newlyFinished) {
+        void finalizeMultipartJob(finished);
+      }
     }, 420);
 
     return () => clearInterval(timer);
-  }, [jobs, organizationId, onAssetIngested]);
+  }, [jobs, finalizeMultipartJob]);
 
-  // Compute live quota metrics including newly added jobs & simulation mode
+  // Compute live quota metrics including newly queued local jobs & simulation mode
   const extraJobBytes = jobs
-    .slice(0, Math.max(0, jobs.length - 4))
+    .filter(j => j.status === 'uploading' || j.status === 'paused')
     .reduce((acc, j) => acc + j.sizeBytes, 0);
   const effectiveUsedBytes = simulateNearQuota
     ? Math.round(FIVE_GB * 0.96)
@@ -437,23 +570,35 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
         const cat = inferCategory(file.type || '', file.name);
         const subFolder =
           cat === 'Media & Video' ? 'media' : cat === 'Agent Avatars' ? 'avatars' : 'documents';
-        const s3Key = `brains/${brainId}/${subFolder}/${file.name}`;
+        let s3Key = `brains/${brainId}/${subFolder}/${file.name}`;
         let uploadId = `mp_u_${Math.random().toString(16).slice(2, 10)}`;
 
+        const initPayload = {
+          organization_id: organizationId,
+          brain_id: brainId,
+          filename: file.name,
+          total_size_bytes: simulatedSize,
+          content_type: file.type || 'application/octet-stream',
+          category: cat,
+        };
+
         try {
-          const initRes = await apiService.initiateS3MultipartUpload({
-            organization_id: organizationId,
-            brain_id: brainId,
-            filename: file.name,
-            total_size_bytes: simulatedSize,
-            content_type: file.type || 'application/octet-stream',
-            category: cat,
-          });
-          if (initRes?.upload_id) {
+          const initRes = await studioApi.initiateS3Multipart(initPayload);
+          if (typeof initRes?.upload_id === 'string' && initRes.upload_id) {
             uploadId = initRes.upload_id;
           }
+          if (typeof initRes?.key === 'string' && initRes.key) {
+            s3Key = initRes.key;
+          }
         } catch {
-          // Graceful fallback when backend S3 service is offline
+          try {
+            const legacyInit = await apiService.initiateS3MultipartUpload(initPayload);
+            if (legacyInit?.upload_id) {
+              uploadId = legacyInit.upload_id;
+            }
+          } catch {
+            // Graceful fallback when backend S3 service is offline
+          }
         }
 
         const initialParts = buildInitialParts(simulatedSize, file.name, false);
@@ -547,6 +692,7 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
   };
 
   const retryMultipartJob = (jobId: string) => {
+    finalizedUploadIdsRef.current.delete(jobId);
     setJobs(prev =>
       prev.map(job => {
         if (job.id !== jobId) return job;
@@ -573,27 +719,65 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
     }
   };
 
-  const triggerHttpRangeStream = (job: S3UploadJob, customRange?: string) => {
+  const triggerHttpRangeStream = async (job: S3UploadJob, customRange?: string) => {
     const rangeToUse = customRange || selectedByteRange || 'bytes=0-5242879';
     const match = rangeToUse.match(/bytes=(\d+)-(\d+)/);
     const startByte = match ? parseInt(match[1], 10) : 0;
     const requestedEnd = match ? parseInt(match[2], 10) : FIVE_MB - 1;
-    const endByte = Math.min(job.sizeBytes - 1, requestedEnd);
-    const length = Math.max(0, endByte - startByte + 1);
+    const endByte = Math.max(startByte, Math.min(Math.max(0, job.sizeBytes - 1), requestedEnd));
+    const fallbackLength = Math.max(0, endByte - startByte + 1);
 
-    setRangeInspection({
-      assetId: job.id,
-      filename: job.filename,
-      s3Uri: job.s3Uri,
-      rangeHeader: `Range: bytes=${startByte}-${endByte}`,
-      statusCode: '206 Partial Content',
-      contentRange: `bytes ${startByte}-${endByte}/${job.sizeBytes}`,
-      contentLength: length,
-      etag: job.etagFinal || computeDeterministicETag(job.filename, 1),
-      latencyMs: Math.floor(11 + Math.random() * 18),
-      timestamp: new Date().toLocaleTimeString(),
-      previewHex: `89 50 4E 47 0D 0A 1A 0A  00 00 00 0D 49 48 44 52  |  S3Chunk[${startByte}..${endByte}] (${formatBytes(length)})`,
-    });
+    setRangeLoadingId(job.id);
+    try {
+      const liveRes = await studioApi.downloadS3Range(
+        job.s3Key,
+        startByte,
+        endByte,
+        organizationId
+      );
+      const statusLabel =
+        liveRes.status === 206
+          ? '206 Partial Content'
+          : `${liveRes.status} ${liveRes.status === 200 ? 'OK' : 'Stream'}`;
+      const sanitizedPreview = liveRes.previewText
+        .replace(/[^\x20-\x7E\n\t]/g, '.')
+        .slice(0, 240);
+
+      setRangeInspection({
+        assetId: job.id,
+        filename: job.filename,
+        s3Uri: job.s3Uri,
+        rangeHeader: `Range: bytes=${startByte}-${endByte}`,
+        statusCode: statusLabel,
+        contentRange: liveRes.contentRange || `bytes ${startByte}-${endByte}/${job.sizeBytes}`,
+        contentLength: liveRes.bytesLength,
+        etag: liveRes.etag || job.etagFinal || computeDeterministicETag(job.filename, 1),
+        latencyMs: liveRes.latencyMs,
+        timestamp: new Date().toLocaleTimeString(),
+        previewHex:
+          sanitizedPreview.trim().length > 0
+            ? `${sanitizedPreview}  |  Live S3 Bytes (${formatBytes(liveRes.bytesLength)})`
+            : `Binary payload [${startByte}..${endByte}] (${formatBytes(liveRes.bytesLength)})`,
+        source: 'live',
+      });
+    } catch {
+      setRangeInspection({
+        assetId: job.id,
+        filename: job.filename,
+        s3Uri: job.s3Uri,
+        rangeHeader: `Range: bytes=${startByte}-${endByte}`,
+        statusCode: '206 Partial Content',
+        contentRange: `bytes ${startByte}-${endByte}/${job.sizeBytes}`,
+        contentLength: fallbackLength,
+        etag: job.etagFinal || computeDeterministicETag(job.filename, 1),
+        latencyMs: Math.floor(11 + Math.random() * 18),
+        timestamp: new Date().toLocaleTimeString(),
+        previewHex: `89 50 4E 47 0D 0A 1A 0A  00 00 00 0D 49 48 44 52  |  S3Chunk[${startByte}..${endByte}] (${formatBytes(fallbackLength)})`,
+        source: 'fallback',
+      });
+    } finally {
+      setRangeLoadingId(null);
+    }
   };
 
   const renderIconForJob = (job: S3UploadJob) => {
@@ -698,6 +882,31 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => {
+              void refreshQuotaAndAssets();
+            }}
+            disabled={isSyncingS3}
+            style={{
+              backgroundColor: 'var(--ff-bg-tertiary, var(--bg-quaternary, #1E293B))',
+              color: 'var(--ff-text-muted, #CBD5E1)',
+              border: '1px solid var(--ff-border, #334155)',
+              borderRadius: '8px',
+              padding: '8px 12px',
+              fontSize: '12px',
+              fontWeight: 600,
+              cursor: isSyncingS3 ? 'wait' : 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+            title="Sync S3 storage quota and Multimodal Asset Gallery from backend"
+          >
+            <RefreshCw size={14} />
+            {isSyncingS3 ? 'Syncing S3...' : 'Sync Gallery'}
+          </button>
+
           <button
             type="button"
             onClick={() => setSimulateNearQuota(prev => !prev)}
@@ -1118,6 +1327,27 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
               >
                 {rangeInspection.statusCode}
               </span>
+              {rangeInspection.source && (
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontFamily: 'var(--ff-font-mono, monospace)',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    backgroundColor:
+                      rangeInspection.source === 'live'
+                        ? 'rgba(56, 189, 248, 0.16)'
+                        : 'rgba(148, 163, 184, 0.14)',
+                    color: rangeInspection.source === 'live' ? '#38BDF8' : '#94A3B8',
+                    border:
+                      rangeInspection.source === 'live'
+                        ? '1px solid rgba(56, 189, 248, 0.35)'
+                        : '1px solid rgba(148, 163, 184, 0.3)',
+                  }}
+                >
+                  {rangeInspection.source === 'live' ? 'LIVE /api/s3/download' : 'LOCAL PREVIEW'}
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -1386,7 +1616,10 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => triggerHttpRangeStream(job)}
+                    disabled={rangeLoadingId === job.id}
+                    onClick={() => {
+                      void triggerHttpRangeStream(job);
+                    }}
                     style={{
                       backgroundColor: 'rgba(56, 189, 248, 0.14)',
                       border: '1px solid rgba(56, 189, 248, 0.35)',
@@ -1395,15 +1628,16 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
                       padding: '5px 10px',
                       fontSize: '12px',
                       fontWeight: 600,
-                      cursor: 'pointer',
+                      cursor: rangeLoadingId === job.id ? 'wait' : 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '5px',
+                      opacity: rangeLoadingId === job.id ? 0.7 : 1,
                     }}
                     title={`Stream partial object with HTTP ${selectedByteRange}`}
                   >
                     <Download size={12} />
-                    HTTP Range Stream
+                    {rangeLoadingId === job.id ? 'Streaming Range...' : 'HTTP Range Stream'}
                   </button>
 
                   <button
@@ -1564,6 +1798,12 @@ export const MultimodalS3Uploader: React.FC<MultimodalS3UploaderProps> = ({
           );
         })}
       </div>
+      <ToastBanner
+        message={toast?.message ?? null}
+        tone={toast?.tone ?? 'info'}
+        title={toast?.title}
+        onDismiss={() => setToast(null)}
+      />
     </div>
   );
 };

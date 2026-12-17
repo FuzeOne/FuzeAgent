@@ -25,13 +25,21 @@ import {
   Sliders,
   Sparkles,
   Terminal,
+  Trash2,
   UserCheck,
   Users,
   Wrench,
   Zap,
 } from 'lucide-react';
-import { buildAgentAvatarSvg } from './studioTypes';
 import type { StudioAgent, HumanCounterpart } from './studioTypes';
+import { studioApi, studioHttp } from '../services/studioApi';
+import type {
+  SendStudioChatPayload,
+  StudioChatMessage,
+  StudioChatSendResponse,
+} from '../services/studioApi';
+import { AgentAvatar, StatusBadge } from './components';
+import './studio.css';
 
 export interface OrchestratorChatStudioProps {
   agents: StudioAgent[];
@@ -113,20 +121,183 @@ function getLosAngelesTimeString(): string {
   return `${timeStr} (${dateStr})`;
 }
 
-function svgToDataUri(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+function extractMentionedAgentIds(text: string, agents: StudioAgent[]): string[] {
+  const lower = text.toLowerCase();
+  const matched = new Set<string>();
+  for (const agent of agents) {
+    const handle = getMentionHandle(agent);
+    if (
+      lower.includes(handle) ||
+      lower.includes(`@${agent.id.toLowerCase()}`)
+    ) {
+      matched.add(agent.id);
+    }
+  }
+  return Array.from(matched);
 }
 
-function getStatusDotClass(status: StudioAgent['status']): string {
-  switch (status) {
-    case 'active':
-      return 'online';
-    case 'executing':
-      return 'executing';
-    case 'standby':
-      return 'standby';
-    default:
-      return 'offline';
+type RawServerChatMessage = StudioChatMessage & {
+  thread_id?: string;
+  thought?: Partial<ThoughtTrace>;
+  citations?: Array<{
+    brainId?: string;
+    tierLabel?: string;
+    score?: number;
+    snippet?: string;
+  }>;
+};
+
+function normalizeServerChatMessage(
+  raw: StudioChatMessage,
+  fallbackThreadId: string,
+  agents: StudioAgent[]
+): ChatMessage {
+  const ext = raw as RawServerChatMessage;
+  const threadId = ext.threadId || ext.thread_id || fallbackThreadId;
+  const role: ChatMessage['role'] =
+    ext.role === 'user'
+      ? 'user'
+      : ext.role === 'orchestrator' || ext.role === 'system'
+        ? 'orchestrator'
+        : 'assistant';
+
+  const thoughtSteps = Array.isArray(ext.thought?.steps)
+    ? ext.thought.steps
+    : Array.isArray(ext.thoughtSteps)
+      ? ext.thoughtSteps
+      : [];
+
+  const thought: ThoughtTrace | undefined =
+    thoughtSteps.length > 0 || ext.thought?.summary
+      ? {
+          summary:
+            ext.thought?.summary ||
+            `Grounded reasoning across ${thoughtSteps.length} step(s)`,
+          durationMs:
+            typeof ext.thought?.durationMs === 'number'
+              ? ext.thought.durationMs
+              : 120,
+          steps: thoughtSteps,
+        }
+      : undefined;
+
+  const rawCitations =
+    Array.isArray(ext.citations) && ext.citations.length > 0
+      ? ext.citations
+      : Array.isArray(ext.ragCitations)
+        ? ext.ragCitations
+        : [];
+
+  const citations: BrainCitation[] | undefined =
+    rawCitations.length > 0
+      ? rawCitations.map((c) => {
+          const brainId = c.brainId || 'brain_org_global';
+          return {
+            brainId,
+            tierLabel: c.tierLabel || describeBrainId(brainId).label,
+            score: typeof c.score === 'number' ? c.score : 0.9,
+            snippet: c.snippet,
+          };
+        })
+      : undefined;
+
+  const toolCalls: ToolExecution[] | undefined =
+    Array.isArray(ext.toolCalls) && ext.toolCalls.length > 0
+      ? ext.toolCalls.map((tc, idx) => ({
+          id: tc.id || `srv_tc_${ext.id || Date.now()}_${idx}`,
+          toolName: tc.toolName || 'sandbox_tool',
+          command: tc.command || tc.toolName || 'exec',
+          durationMs: typeof tc.durationMs === 'number' ? tc.durationMs : 120,
+          status:
+            tc.status === 'running' || tc.status === 'error'
+              ? tc.status
+              : 'success',
+          output: tc.output || '',
+        }))
+      : undefined;
+
+  const delegations: DelegationSubtask[] | undefined =
+    Array.isArray(ext.delegations) && ext.delegations.length > 0
+      ? ext.delegations.map((del) => {
+          const matchedAgent = agents.find((a) => a.id === del.agentId);
+          return {
+            agentId: del.agentId,
+            mention:
+              del.mention ||
+              (matchedAgent ? getMentionHandle(matchedAgent) : `@${del.agentId}`),
+            agentName: del.agentName || matchedAgent?.humanName || del.agentId,
+            roleTitle: del.roleTitle || matchedAgent?.roleTitle || 'AI Specialist',
+            task: del.task || '',
+            status:
+              del.status === 'completed' || del.status === 'queued'
+                ? del.status
+                : 'running',
+            progress:
+              typeof del.progress === 'number'
+                ? del.progress
+                : del.status === 'completed'
+                  ? 100
+                  : 25,
+          };
+        })
+      : undefined;
+
+  return {
+    id: ext.id || `srv_msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    threadId,
+    role,
+    senderName:
+      ext.senderName ||
+      (role === 'user'
+        ? 'You'
+        : role === 'orchestrator'
+          ? 'FuzeAgent Orchestrator'
+          : threadId),
+    content: ext.content || '',
+    timestamp: ext.timestamp || formatNowTime(),
+    thought,
+    toolCalls,
+    citations,
+    delegations,
+  };
+}
+
+async function dispatchChatToBackend(
+  targetThreadId: string,
+  content: string,
+  mentionAgentIds: string[]
+): Promise<StudioChatSendResponse> {
+  const payload: SendStudioChatPayload & {
+    thread_id: string;
+    mention_agent_ids: string[];
+  } = {
+    threadId: targetThreadId,
+    thread_id: targetThreadId,
+    content,
+    mention_agent_ids: mentionAgentIds,
+    ...(targetThreadId !== ORCHESTRATOR_THREAD_ID ? { agentId: targetThreadId } : {}),
+  };
+
+  try {
+    return await studioApi.sendChatMessage(payload);
+  } catch (err: unknown) {
+    const status =
+      typeof err === 'object' &&
+      err !== null &&
+      'response' in err &&
+      typeof (err as { response?: { status?: number } }).response?.status === 'number'
+        ? (err as { response?: { status?: number } }).response?.status
+        : undefined;
+
+    if (status === 404 || status === 405 || status === 422) {
+      const res = await studioHttp.post<StudioChatSendResponse>('/studio/chat/send', {
+        thread_id: targetThreadId,
+        content,
+        mention_agent_ids: mentionAgentIds,
+      });
+      return res.data;
+    }
+    throw err;
   }
 }
 
@@ -626,9 +797,13 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
   const [pinnedSplitAgentIds, setPinnedSplitAgentIds] = useState<string[]>(() =>
     agents.slice(0, 3).map((a) => a.id)
   );
+  const [isClearingThread, setIsClearingThread] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const timersRef = useRef<number[]>([]);
+  const clearedThreadsRef = useRef<Set<string>>(new Set());
+  const agentsRef = useRef<StudioAgent[]>(agents);
+  agentsRef.current = agents;
   const focusedBottomRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -676,27 +851,36 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
     };
   }, []);
 
-  // Precompute SVG data URIs for all agents
-  const agentAvatarMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const a of agents) {
-      map[a.id] = svgToDataUri(buildAgentAvatarSvg(a.humanName, a.paletteIndex, `chat_${a.id}`));
-    }
-    return map;
-  }, [agents]);
+  // Hydrate persisted thread history from Studio 3.0 backend on mount & thread switch
+  useEffect(() => {
+    if (!activeThreadId || clearedThreadsRef.current.has(activeThreadId)) return;
+    let cancelled = false;
 
-  // WebSocket live bus hookup to /api/ws/multi-agent with graceful fallback
+    studioApi
+      .listChatMessages(activeThreadId)
+      .then((serverMsgs) => {
+        if (cancelled || !Array.isArray(serverMsgs) || serverMsgs.length === 0) return;
+        const normalized = serverMsgs.map((m) =>
+          normalizeServerChatMessage(m, activeThreadId, agentsRef.current)
+        );
+        setMessagesByThread((prev) => ({
+          ...prev,
+          [activeThreadId]: normalized,
+        }));
+      })
+      .catch(() => {
+        // Offline or unit-test environment — preserve initial default welcome threads
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId]);
+
+  // WebSocket live bus hookup using authenticated studioApi.getWebSocketUrl with graceful fallback
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const isLocal =
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1' ||
-      window.location.port === '3000' ||
-      window.location.port === '5173';
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = isLocal
-      ? `${proto}//127.0.0.1:8000/api/ws/multi-agent`
-      : `${proto}//${window.location.host}/apps/fuzeagent/api/ws/multi-agent`;
+    const url = studioApi.getWebSocketUrl('/ws/multi-agent');
 
     let ws: WebSocket | null = null;
     try {
@@ -943,62 +1127,141 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
   );
 
   const sendMessageToThread = useCallback(
-    (threadId: string, rawText?: string) => {
-      const text = (rawText !== undefined ? rawText : composerByThread[threadId] || '').trim();
-      if (!text || streamingThreads[threadId]) return;
+    async (targetThreadId: string, rawText?: string) => {
+      const trimmed = (rawText !== undefined ? rawText : composerByThread[targetThreadId] || '').trim();
+      if (!trimmed || streamingThreads[targetThreadId]) return;
 
-      // Clear composer for this thread
-      setComposerByThread((prev) => ({ ...prev, [threadId]: '' }));
+      // Clear composer for this thread & mark thread active again if previously cleared
+      clearedThreadsRef.current.delete(targetThreadId);
+      setComposerByThread((prev) => ({ ...prev, [targetThreadId]: '' }));
 
       // Handle quick slash shortcuts nicely
-      if (text === '/env' && threadId !== ORCHESTRATOR_THREAD_ID) {
-        onConfigureAgentEnv?.(threadId);
-      } else if (text === '/brain') {
+      if (trimmed === '/env' && targetThreadId !== ORCHESTRATOR_THREAD_ID) {
+        onConfigureAgentEnv?.(targetThreadId);
+      } else if (trimmed === '/brain') {
         onManageBrains?.();
       }
 
+      const optimisticUserId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
       const userMsg: ChatMessage = {
-        id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        threadId,
+        id: optimisticUserId,
+        threadId: targetThreadId,
         role: 'user',
         senderName: 'You',
-        content: text,
+        content: trimmed,
         timestamp: formatNowTime(),
       };
 
       setMessagesByThread((prev) => ({
         ...prev,
-        [threadId]: [...(prev[threadId] || []), userMsg],
+        [targetThreadId]: [...(prev[targetThreadId] || []), userMsg],
       }));
 
-      // Attempt live WebSocket send first; fallback seamlessly to local intelligent streaming
-      let sentViaWs = false;
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          wsRef.current.send(
-            JSON.stringify({
-              action: 'chat',
-              agentId: threadId,
-              threadId,
-              message: text,
-            })
-          );
-          sentViaWs = true;
-          setStreamingThreads((prev) => ({
-            ...prev,
-            [threadId]: 'Streaming over live ws/multi-agent bus...',
-          }));
-        } catch {
-          sentViaWs = false;
-        }
-      }
+      const mentionedIds = extractMentionedAgentIds(trimmed, agents);
+      const targetAgent =
+        targetThreadId === ORCHESTRATOR_THREAD_ID
+          ? undefined
+          : agents.find((a) => a.id === targetThreadId);
 
-      if (!sentViaWs) {
-        streamLocalReply(threadId, text);
+      setStreamingThreads((prev) => ({
+        ...prev,
+        [targetThreadId]:
+          targetThreadId === ORCHESTRATOR_THREAD_ID
+            ? 'Consulting 4-tier pgvector + Neo4j GraphRAG & dispatching tasks...'
+            : `Consulting ${targetAgent?.squadName || 'team'} brains & generating response...`,
+      }));
+
+      try {
+        const res = await dispatchChatToBackend(targetThreadId, trimmed, mentionedIds);
+        const normalizedUser = res.user_message
+          ? normalizeServerChatMessage(res.user_message, targetThreadId, agents)
+          : userMsg;
+        const normalizedReply = res.reply_message
+          ? normalizeServerChatMessage(res.reply_message, targetThreadId, agents)
+          : null;
+
+        setStreamingThreads((prev) => ({ ...prev, [targetThreadId]: null }));
+        setMessagesByThread((prev) => {
+          const existing = prev[targetThreadId] || [];
+          const replaced = existing.map((m) =>
+            m.id === optimisticUserId ? normalizedUser : m
+          );
+          const nextList = normalizedReply ? [...replaced, normalizedReply] : replaced;
+          const nextMap: Record<string, ChatMessage[]> = {
+            ...prev,
+            [targetThreadId]: nextList,
+          };
+
+          // Mirror backend delegations into specialist threads locally so Jump to Thread is instant
+          if (
+            targetThreadId === ORCHESTRATOR_THREAD_ID &&
+            normalizedReply?.delegations &&
+            normalizedReply.delegations.length > 0
+          ) {
+            for (const del of normalizedReply.delegations) {
+              const mirroredMsg: ChatMessage = {
+                id: `orch_del_${Date.now()}_${del.agentId}`,
+                threadId: del.agentId,
+                role: 'orchestrator',
+                senderName: 'FuzeAgent Orchestrator (Delegation)',
+                content: `Delegated workstream to ${del.mention} (${del.roleTitle}): ${del.task}`,
+                timestamp: normalizedReply.timestamp,
+                delegations: [del],
+                citations: normalizedReply.citations,
+              };
+              nextMap[del.agentId] = [...(nextMap[del.agentId] || []), mirroredMsg];
+            }
+          }
+
+          return nextMap;
+        });
+
+        // Refresh delegated specialist threads from PostgreSQL in background
+        if (
+          targetThreadId === ORCHESTRATOR_THREAD_ID &&
+          normalizedReply?.delegations &&
+          normalizedReply.delegations.length > 0
+        ) {
+          for (const del of normalizedReply.delegations) {
+            studioApi
+              .listChatMessages(del.agentId)
+              .then((agentMsgs) => {
+                if (!Array.isArray(agentMsgs) || agentMsgs.length === 0) return;
+                setMessagesByThread((prev) => ({
+                  ...prev,
+                  [del.agentId]: agentMsgs.map((m) =>
+                    normalizeServerChatMessage(m, del.agentId, agentsRef.current)
+                  ),
+                }));
+              })
+              .catch(() => {
+                // Keep locally mirrored notice
+              });
+          }
+        }
+      } catch {
+        // Backend unreachable / offline / unit-test mode: seamlessly fall back to local streaming
+        streamLocalReply(targetThreadId, trimmed);
       }
     },
-    [composerByThread, streamingThreads, onConfigureAgentEnv, onManageBrains, streamLocalReply]
+    [agents, composerByThread, streamingThreads, onConfigureAgentEnv, onManageBrains, streamLocalReply]
   );
+
+  const handleClearThread = useCallback(async () => {
+    if (isClearingThread) return;
+    setIsClearingThread(true);
+    const threadToClear = activeThreadId;
+    clearedThreadsRef.current.add(threadToClear);
+    try {
+      await studioApi.clearChatMessages(threadToClear);
+    } catch {
+      // Offline / unit-test fallback: still clear local timeline state
+    } finally {
+      setStreamingThreads((prev) => ({ ...prev, [threadToClear]: null }));
+      setMessagesByThread((prev) => ({ ...prev, [threadToClear]: [] }));
+      setIsClearingThread(false);
+    }
+  }, [activeThreadId, isClearingThread]);
 
   const insertTokenIntoComposer = useCallback((threadId: string, snippet: string) => {
     setComposerByThread((prev) => {
@@ -1058,7 +1321,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
   }, [pinnedSplitAgentIds, agents]);
 
   const renderMessageFormatted = (text: string) => {
-    // Lightweight safe inline bold & inline code formatting without dangerouslySetInnerHTML
+    // Lightweight safe inline bold & inline code formatting using pure React nodes
     const lines = text.split('\n');
     return lines.map((line, lineIdx) => {
       const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -1174,17 +1437,12 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
         {/* Avatar */}
         {isOrch ? (
           renderOrchestratorBadge(compact ? 26 : 34)
-        ) : msgAgent && agentAvatarMap[msgAgent.id] ? (
-          <img
-            src={agentAvatarMap[msgAgent.id]}
-            alt={msgAgent.humanName}
-            style={{
-              width: compact ? 26 : 34,
-              height: compact ? 26 : 34,
-              borderRadius: '50%',
-              flexShrink: 0,
-              display: 'block',
-            }}
+        ) : msgAgent ? (
+          <AgentAvatar
+            name={msgAgent.humanName}
+            paletteIndex={msgAgent.paletteIndex}
+            idSeed={`chat_${msgAgent.id}`}
+            size={compact ? 'xs' : 'sm'}
           />
         ) : (
           <div
@@ -1485,8 +1743,13 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {msg.delegations.map((del) => {
-                  const statusTone =
-                    del.status === 'completed' ? 'success' : del.status === 'running' ? 'cyan' : 'warning';
+                  const delAgent = agents.find((a) => a.id === del.agentId);
+                  const badgeStatus =
+                    del.status === 'completed'
+                      ? 'completed'
+                      : del.status === 'running'
+                        ? 'running'
+                        : 'standby';
                   return (
                     <div
                       key={`${msg.id}_${del.agentId}`}
@@ -1510,22 +1773,19 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
-                          {agentAvatarMap[del.agentId] && (
-                            <img
-                              src={agentAvatarMap[del.agentId]}
-                              alt={del.agentName}
-                              style={{ width: 22, height: 22, borderRadius: '50%', flexShrink: 0 }}
-                            />
-                          )}
+                          <AgentAvatar
+                            name={del.agentName}
+                            paletteIndex={delAgent?.paletteIndex ?? 0}
+                            idSeed={`del_${del.agentId}`}
+                            size="xs"
+                          />
                           <span className="fa-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--fa-accent)' }}>
                             {del.mention}
                           </span>
                           <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fa-text-primary)' }}>
                             {del.agentName}
                           </span>
-                          <span className={`fa-chip ${statusTone}`} style={{ fontSize: '10px', padding: '1px 7px' }}>
-                            {del.status}
-                          </span>
+                          <StatusBadge status={badgeStatus} label={del.status} size="sm" />
                         </div>
                         <button
                           type="button"
@@ -1870,24 +2130,13 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                       transition: 'all 0.15s ease',
                     }}
                   >
-                    <div style={{ position: 'relative', flexShrink: 0 }}>
-                      <img
-                        src={agentAvatarMap[agent.id]}
-                        alt={agent.humanName}
-                        style={{ width: 34, height: 34, borderRadius: '50%', display: 'block' }}
-                      />
-                      <span
-                        className={`fa-pulse-dot ${getStatusDotClass(agent.status)}`}
-                        style={{
-                          position: 'absolute',
-                          right: '-1px',
-                          bottom: '-1px',
-                          border: '2px solid var(--fa-bg-shell)',
-                          width: '10px',
-                          height: '10px',
-                        }}
-                      />
-                    </div>
+                    <AgentAvatar
+                      name={agent.humanName}
+                      paletteIndex={agent.paletteIndex}
+                      idSeed={`side_${agent.id}`}
+                      size="sm"
+                      status={agent.status}
+                    />
 
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div
@@ -2121,10 +2370,11 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span className={`fa-chip ${wsStatus === 'live' ? 'success' : 'cyan'}`}>
-                  <Radio size={11} />
-                  {wsStatus === 'live' ? 'Live Bus' : 'Local Relay'}
-                </span>
+                <StatusBadge
+                  status={wsStatus === 'live' ? 'online' : 'running'}
+                  label={wsStatus === 'live' ? 'Live Bus' : 'Local Relay'}
+                  size="sm"
+                />
                 <button
                   type="button"
                   className="fa-btn fa-btn-sm"
@@ -2190,11 +2440,12 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                         {isOrchPane ? (
                           renderOrchestratorBadge(24)
-                        ) : paneAgent && agentAvatarMap[paneAgent.id] ? (
-                          <img
-                            src={agentAvatarMap[paneAgent.id]}
-                            alt={paneAgent.humanName}
-                            style={{ width: 24, height: 24, borderRadius: '50%', flexShrink: 0 }}
+                        ) : paneAgent ? (
+                          <AgentAvatar
+                            name={paneAgent.humanName}
+                            paletteIndex={paneAgent.paletteIndex}
+                            idSeed={`split_${paneAgent.id}`}
+                            size="xs"
                           />
                         ) : null}
                         <div style={{ minWidth: 0 }}>
@@ -2216,12 +2467,9 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                        <span
-                          className={`fa-pulse-dot ${
-                            isOrchPane
-                              ? 'online'
-                              : getStatusDotClass(paneAgent?.status || 'active')
-                          }`}
+                        <StatusBadge
+                          status={isOrchPane ? 'online' : paneAgent?.status || 'active'}
+                          size="sm"
                         />
                         <button
                           type="button"
@@ -2320,11 +2568,13 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                 {activeThreadId === ORCHESTRATOR_THREAD_ID ? (
                   renderOrchestratorBadge(38)
-                ) : activeAgent && agentAvatarMap[activeAgent.id] ? (
-                  <img
-                    src={agentAvatarMap[activeAgent.id]}
-                    alt={activeAgent.humanName}
-                    style={{ width: 38, height: 38, borderRadius: '50%', flexShrink: 0 }}
+                ) : activeAgent ? (
+                  <AgentAvatar
+                    name={activeAgent.humanName}
+                    paletteIndex={activeAgent.paletteIndex}
+                    idSeed={`hdr_${activeAgent.id}`}
+                    size="sm"
+                    status={activeAgent.status}
                   />
                 ) : null}
 
@@ -2343,10 +2593,11 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                         ? 'FuzeAgent Orchestrator'
                         : `${activeAgent?.humanName} — ${activeAgent?.roleTitle}`}
                     </h2>
-                    <span className={`fa-chip ${wsStatus === 'live' ? 'success' : 'cyan'}`}>
-                      <Radio size={11} />
-                      {wsStatus === 'live' ? 'Live Bus' : 'Local Relay'}
-                    </span>
+                    <StatusBadge
+                      status={wsStatus === 'live' ? 'online' : 'running'}
+                      label={wsStatus === 'live' ? 'Live Bus' : 'Local Relay'}
+                      size="sm"
+                    />
                   </div>
 
                   {/* Metadata Pills Row */}
@@ -2390,6 +2641,16 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
 
               {/* Quick Header Actions */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="fa-btn fa-btn-sm"
+                  onClick={handleClearThread}
+                  disabled={isClearingThread || activeMessages.length === 0}
+                  title="Clear thread messages"
+                >
+                  <Trash2 size={13} />
+                  Clear Thread
+                </button>
                 <button
                   type="button"
                   className="fa-btn fa-btn-sm"
@@ -2439,6 +2700,29 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 gap: '16px',
               }}
             >
+              {activeMessages.length === 0 && !streamingThreads[activeThreadId] && (
+                <div
+                  className="fa-card"
+                  style={{
+                    margin: 'auto',
+                    maxWidth: '420px',
+                    padding: '24px 20px',
+                    textAlign: 'center',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <MessageSquare size={22} style={{ color: 'var(--fa-text-muted)' }} />
+                  <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--fa-text-primary)' }}>
+                    Thread cleared
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'var(--fa-text-secondary)', lineHeight: 1.5 }}>
+                    Send a message or click a quick prompt below to start a fresh persisted conversation.
+                  </div>
+                </div>
+              )}
               {activeMessages.map((msg) => renderMessageBubble(msg, false))}
               {renderStreamingIndicator(activeThreadId, false)}
               <div ref={focusedBottomRef} />
@@ -2679,9 +2963,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                       <Cpu size={12} style={{ color: 'var(--fa-cyan)' }} />
                       Sandbox Telemetry
                     </span>
-                    <span className="fa-chip success" style={{ fontSize: '10px', padding: '1px 7px' }}>
-                      {activeAgent.status}
-                    </span>
+                    <StatusBadge status={activeAgent.status} size="sm" />
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
