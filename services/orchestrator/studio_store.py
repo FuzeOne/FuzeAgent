@@ -1495,23 +1495,104 @@ def _should_try_db() -> bool:
     return time.monotonic() >= _db_unavailable_until
 
 
+_SQL_COUNT: Dict[str, str] = {
+    "squads": "SELECT COUNT(*) FROM studio_squads WHERE organization_id = $1",
+    "humans": "SELECT COUNT(*) FROM studio_humans WHERE organization_id = $1",
+    "agents": "SELECT COUNT(*) FROM studio_agents WHERE organization_id = $1",
+    "blueprints": "SELECT COUNT(*) FROM studio_blueprints WHERE organization_id = $1",
+    "tasks": "SELECT COUNT(*) FROM studio_tasks WHERE organization_id = $1",
+}
+
+_SQL_SEED_INSERT: Dict[str, str] = {
+    "squads": (
+        "INSERT INTO studio_squads (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
+    "humans": (
+        "INSERT INTO studio_humans (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
+    "agents": (
+        "INSERT INTO studio_agents (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
+    "blueprints": (
+        "INSERT INTO studio_blueprints (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
+    "tasks": (
+        "INSERT INTO studio_tasks (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
+}
+
+_SQL_LIST: Dict[str, str] = {
+    "squads": "SELECT payload FROM studio_squads WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "humans": "SELECT payload FROM studio_humans WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "agents": "SELECT payload FROM studio_agents WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "blueprints": "SELECT payload FROM studio_blueprints WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "tasks": "SELECT payload FROM studio_tasks WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+}
+
+_SQL_GET: Dict[str, str] = {
+    "squads": "SELECT payload FROM studio_squads WHERE id = $1 AND organization_id = $2",
+    "humans": "SELECT payload FROM studio_humans WHERE id = $1 AND organization_id = $2",
+    "agents": "SELECT payload FROM studio_agents WHERE id = $1 AND organization_id = $2",
+    "blueprints": "SELECT payload FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
+    "tasks": "SELECT payload FROM studio_tasks WHERE id = $1 AND organization_id = $2",
+}
+
+_SQL_UPSERT: Dict[str, str] = {
+    "squads": (
+        "INSERT INTO studio_squads (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
+    "humans": (
+        "INSERT INTO studio_humans (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
+    "agents": (
+        "INSERT INTO studio_agents (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
+    "blueprints": (
+        "INSERT INTO studio_blueprints (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
+    "tasks": (
+        "INSERT INTO studio_tasks (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
+}
+
+_SQL_DELETE: Dict[str, str] = {
+    "squads": "DELETE FROM studio_squads WHERE id = $1 AND organization_id = $2",
+    "humans": "DELETE FROM studio_humans WHERE id = $1 AND organization_id = $2",
+    "agents": "DELETE FROM studio_agents WHERE id = $1 AND organization_id = $2",
+    "blueprints": "DELETE FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
+    "tasks": "DELETE FROM studio_tasks WHERE id = $1 AND organization_id = $2",
+}
+
+
 async def _seed_entity_table_if_empty(
     conn: Any, entity: str, organization_id: str
 ) -> None:
-    table = _ENTITY_TABLES[entity]
-    count = await conn.fetchval(
-        f"SELECT COUNT(*) FROM {table} WHERE organization_id = $1",  # nosec B608
-        organization_id,
-    )
+    count = await conn.fetchval(_SQL_COUNT[entity], organization_id)
     if count == 0:
         for item in _SEED_BY_ENTITY[entity]:
             item_copy = copy.deepcopy(item)
             await conn.execute(
-                f"""
-                INSERT INTO {table} (id, organization_id, payload, updated_at)
-                VALUES ($1, $2, $3::jsonb, NOW())
-                ON CONFLICT (id) DO NOTHING
-                """,  # nosec B608
+                _SQL_SEED_INSERT[entity],
                 item_copy["id"],
                 organization_id,
                 item_copy,
@@ -1557,20 +1638,12 @@ async def _list_entity(
     entity: str, organization_id: str = DEFAULT_ORG_ID
 ) -> Tuple[List[Dict[str, Any]], str]:
     global _last_storage_mode
-    table = _ENTITY_TABLES[entity]
     if _should_try_db():
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
-                rows = await conn.fetch(
-                    f"""
-                    SELECT payload FROM {table}
-                    WHERE organization_id = $1
-                    ORDER BY updated_at ASC, id ASC
-                    """,  # nosec B608
-                    organization_id,
-                )
+                rows = await conn.fetch(_SQL_LIST[entity], organization_id)
                 _last_storage_mode = "postgresql"
                 return [_decode_payload(r["payload"]) for r in rows], "postgresql"
         except Exception as exc:
@@ -1584,20 +1657,12 @@ async def _get_entity(
     entity: str, item_id: str, organization_id: str = DEFAULT_ORG_ID
 ) -> Optional[Dict[str, Any]]:
     global _last_storage_mode
-    table = _ENTITY_TABLES[entity]
     if _should_try_db():
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
-                row = await conn.fetchrow(
-                    f"""
-                    SELECT payload FROM {table}
-                    WHERE id = $1 AND organization_id = $2
-                    """,  # nosec B608
-                    item_id,
-                    organization_id,
-                )
+                row = await conn.fetchrow(_SQL_GET[entity], item_id, organization_id)
                 _last_storage_mode = "postgresql"
                 return _decode_payload(row["payload"]) if row else None
         except Exception as exc:
@@ -1615,7 +1680,6 @@ async def _upsert_entity(
     organization_id: str = DEFAULT_ORG_ID,
 ) -> Dict[str, Any]:
     global _last_storage_mode
-    table = _ENTITY_TABLES[entity]
     record = copy.deepcopy(payload)
     if not record.get("id"):
         record["id"] = generate_id(id_prefix)
@@ -1627,14 +1691,7 @@ async def _upsert_entity(
                 await _ensure_studio_tables(conn)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
                 await conn.execute(
-                    f"""
-                    INSERT INTO {table} (id, organization_id, payload, updated_at)
-                    VALUES ($1, $2, $3::jsonb, NOW())
-                    ON CONFLICT (id) DO UPDATE
-                    SET payload = EXCLUDED.payload,
-                        organization_id = EXCLUDED.organization_id,
-                        updated_at = NOW()
-                    """,  # nosec B608
+                    _SQL_UPSERT[entity],
                     item_id,
                     organization_id,
                     record,
@@ -1653,14 +1710,13 @@ async def _delete_entity(
     entity: str, item_id: str, organization_id: str = DEFAULT_ORG_ID
 ) -> bool:
     global _last_storage_mode
-    table = _ENTITY_TABLES[entity]
     if _should_try_db():
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
                 result = await conn.execute(
-                    f"DELETE FROM {table} WHERE id = $1 AND organization_id = $2",  # nosec B608
+                    _SQL_DELETE[entity],
                     item_id,
                     organization_id,
                 )

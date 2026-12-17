@@ -41,6 +41,15 @@ import type {
 import { AgentAvatar, StatusBadge } from './components';
 import './studio.css';
 
+function secureRandomHex(bytes = 4): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const arr = new Uint8Array(bytes);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return Date.now().toString(16);
+}
+
 export interface OrchestratorChatStudioProps {
   agents: StudioAgent[];
   humans: HumanCounterpart[];
@@ -243,7 +252,7 @@ function normalizeServerChatMessage(
       : undefined;
 
   return {
-    id: ext.id || `srv_msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: ext.id || `srv_msg_${Date.now()}_${secureRandomHex(3)}`,
     threadId,
     role,
     senderName:
@@ -1057,7 +1066,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
       }));
 
       const plan = synthesizeLocalResponse(threadId, userText, agents, targetAgent);
-      const streamMsgId = `local_stream_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const streamMsgId = `local_stream_${Date.now()}_${secureRandomHex(3)}`;
 
       const phaseTimer = window.setTimeout(() => {
         setStreamingThreads((prev) => ({ ...prev, [threadId]: null }));
@@ -1142,7 +1151,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
         onManageBrains?.();
       }
 
-      const optimisticUserId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const optimisticUserId = `usr_${Date.now()}_${secureRandomHex(3)}`;
       const userMsg: ChatMessage = {
         id: optimisticUserId,
         threadId: targetThreadId,

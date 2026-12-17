@@ -1547,9 +1547,9 @@ async def download_s3_asset(
                 headers={"Content-Range": f"bytes */{total_size}"},
             )
         actual_end = start_byte + chunk_len - 1 if chunk_len > 0 else start_byte
-        raw_etag = (meta or {}).get("etag") or hashlib.md5(
-            chunk_bytes, usedforsecurity=False
-        ).hexdigest()
+        raw_etag = (meta or {}).get("etag") or hashlib.sha256(chunk_bytes).hexdigest()[
+            :32
+        ]
         etag_header = raw_etag if raw_etag.startswith('"') else f'"{raw_etag}"'
         return Response(
             content=chunk_bytes,
@@ -1570,9 +1570,7 @@ async def download_s3_asset(
         start_byte=0,
         end_byte=None,
     )
-    raw_etag = (meta or {}).get("etag") or hashlib.md5(
-        full_bytes, usedforsecurity=False
-    ).hexdigest()
+    raw_etag = (meta or {}).get("etag") or hashlib.sha256(full_bytes).hexdigest()[:32]
     etag_header = raw_etag if raw_etag.startswith('"') else f'"{raw_etag}"'
     return Response(
         content=full_bytes,

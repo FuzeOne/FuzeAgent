@@ -53,11 +53,8 @@ class QuotaExceededError(ValueError):
 
 
 def _compute_etag(data: bytes) -> str:
-    """Compute a deterministic S3-compatible MD5 ETag hex digest."""
-    try:
-        return hashlib.md5(data, usedforsecurity=False).hexdigest()
-    except TypeError:  # Python < 3.9 fallback
-        return hashlib.md5(data).hexdigest()  # nosec B324
+    """Compute a deterministic SHA-256 based ETag hex digest."""
+    return hashlib.sha256(data).hexdigest()[:32]
 
 
 def _parse_s3_key(s3_key: str) -> Tuple[str, str, str]:
