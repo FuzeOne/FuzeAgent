@@ -21,9 +21,12 @@ RUN apt-get update && apt-get install -y \
 # Dependencies stage  
 FROM base as dependencies
 
-# Copy requirements and install Python dependencies with caching
+# Copy requirements and install Python dependencies with caching.
+# Pre-install CPU-only PyTorch so sentence-transformers does not pull ~3.5 GB
+# of unused NVIDIA CUDA wheels onto CPU-only K3s cluster nodes.
 COPY requirements.txt .
-RUN pip install --no-cache-dir --user -r requirements.txt
+RUN pip install --no-cache-dir --user --index-url https://download.pytorch.org/whl/cpu torch \
+    && pip install --no-cache-dir --user -r requirements.txt
 
 # Note: Claude Code CLI intentionally not installed at build time (install.sh hangs CI).
 # Agents that need it mount it or install via entrypoint.
