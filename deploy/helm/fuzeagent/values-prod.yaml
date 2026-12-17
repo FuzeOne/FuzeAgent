@@ -99,6 +99,7 @@ sandboxes:
     inClusterHost: "harbor-core.harbor.svc.cluster.local"
     project: "sandboxes"
     pullSecretName: "harbor-pull-secret"
+    ghcrPullSecret: "ghcr-pull-fuzeone"
 
 # Post-sync verification job executed by ArgoCD hook after rollout reaches healthy state
 postSyncVerification:

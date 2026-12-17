@@ -8,6 +8,7 @@ export type StudioNavSection =
   | 'org-chart'
   | 'chat'
   | 'agents'
+  | 'coding'
   | 'templates'
   | 'env-setup'
   | 'brains'

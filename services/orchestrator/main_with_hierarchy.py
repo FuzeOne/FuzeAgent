@@ -26,6 +26,20 @@ try:
 except ImportError:
     from studio_router import router as studio_router
     from studio_router import tasks_compat_router
+
+try:
+    from .integrations_router import public_oauth_router
+    from .integrations_router import router as integrations_router
+except ImportError:
+    from integrations_router import public_oauth_router
+    from integrations_router import router as integrations_router
+
+try:
+    from .coding_pipeline_router import coding_callback_router
+    from .coding_pipeline_router import router as coding_pipeline_router
+except ImportError:
+    from coding_pipeline_router import coding_callback_router
+    from coding_pipeline_router import router as coding_pipeline_router
 from migration_manager import MigrationManager
 from models import (
     Agent,
@@ -200,6 +214,11 @@ app.include_router(hierarchy_router)
 # FuzeAgent Studio 3.0 Unified Backend API
 app.include_router(studio_router)
 app.include_router(tasks_compat_router)
+# GitHub OAuth / PAT & Claude OAuth / API Key Integrations + Autonomous Coding PR Pipeline
+app.include_router(integrations_router)
+app.include_router(public_oauth_router)
+app.include_router(coding_pipeline_router)
+app.include_router(coding_callback_router)
 
 # A2A runtime tenant registration (izzywdev/FuzeAgent#203 slice 2)
 app.include_router(a2a_tenant_registration_router)

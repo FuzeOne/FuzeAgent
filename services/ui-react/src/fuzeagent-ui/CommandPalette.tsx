@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   CornerDownLeft,
   Sparkles,
+  GitPullRequest,
 } from 'lucide-react';
 import type { StudioAgent, StudioNavSection } from './studioTypes';
 
@@ -83,6 +84,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: 'Navigation',
         icon: <Bot size={15} />,
         run: () => onNavigate('agents'),
+      },
+      {
+        id: 'nav-coding',
+        label: 'GitHub & Claude PR Studio',
+        subtitle: 'Connect GitHub OAuth & Claude SDK tokens, develop features & open PRs',
+        group: 'Navigation',
+        icon: <GitPullRequest size={15} />,
+        run: () => onNavigate('coding'),
       },
       {
         id: 'nav-templates',

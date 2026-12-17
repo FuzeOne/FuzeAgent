@@ -157,6 +157,34 @@ spec:
             - name: HARBOR_PULL_SECRET
               value: {{ .registry.pullSecretName | quote }}
             {{- end }}
+            - name: GHCR_PULL_SECRET
+              value: {{ default "ghcr-pull-fuzeone" (dig "registry" "ghcrPullSecret" "" (.Values.sandboxes | default dict)) | quote }}
+            - name: FUZEAGENT_PUBLIC_URL
+              value: {{ default "https://app.fuzefront.com/apps/fuzeagent" .Values.orchestrator.publicUrl | quote }}
+            - name: CLAUDE_CODE_OAUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: CLAUDE_CODE_OAUTH_TOKEN
+                  optional: true
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: GITHUB_TOKEN
+                  optional: true
+            - name: GITHUB_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: GITHUB_OAUTH_CLIENT_ID
+                  optional: true
+            - name: GITHUB_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: GITHUB_OAUTH_CLIENT_SECRET
+                  optional: true
           readinessProbe:
             tcpSocket:
               port: http

@@ -9,6 +9,11 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+try:
+    from . import integrations_store
+except ImportError:
+    import integrations_store
+
 logger = logging.getLogger(__name__)
 
 FUZEKEYS_API_URL = os.getenv(
@@ -87,10 +92,59 @@ class FuzeKeysResolver:
                 except Exception:
                     logger.warning("Sandbox credential lookup failed")
 
+                # 3. Fallback to encrypted Studio Integrations vault
+                integration_val = await self._resolve_from_integrations_store(
+                    key_name, org_id or "org_default"
+                )
+                if integration_val:
+                    resolved[key_name] = integration_val
+                    logger.debug("Resolved sandbox credential from integrations vault")
+                    continue
+
                 # Do not launch a sandbox with a fabricated or missing credential.
                 raise RuntimeError("Required sandbox credential could not be resolved")
 
         return resolved
+
+    @staticmethod
+    async def _resolve_from_integrations_store(
+        key_name: str,
+        organization_id: str,
+    ) -> Optional[str]:
+        """Resolve GitHub / Claude credentials from Studio encrypted integrations store."""
+        provider: Optional[str] = None
+        if key_name in ("GITHUB_TOKEN", "GH_TOKEN"):
+            provider = "github"
+        elif key_name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+            provider = "claude"
+        else:
+            return None
+
+        try:
+            record = await integrations_store.get_integration_secret(
+                organization_id, provider
+            )
+        except Exception:
+            logger.warning("Integrations vault credential lookup failed")
+            return None
+
+        if not record or not record.get("secret"):
+            return None
+
+        secret_val = str(record["secret"])
+        auth_mode = str(record.get("auth_mode") or "")
+
+        if provider == "github":
+            return secret_val
+        if key_name == "ANTHROPIC_API_KEY" and (
+            auth_mode == "api_key" or secret_val.startswith("sk-ant-api")
+        ):
+            return secret_val
+        if key_name == "CLAUDE_CODE_OAUTH_TOKEN" and (
+            auth_mode == "oauth_token" or secret_val.startswith("sk-ant-oat")
+        ):
+            return secret_val
+        return None
 
 
 # Global singleton instance

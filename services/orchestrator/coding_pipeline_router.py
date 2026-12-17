@@ -1,0 +1,964 @@
+"""
+Autonomous Claude SDK Coding & GitHub PR Pipeline Router.
+
+Exports two FastAPI routers:
+- ``router`` (prefix ``/api/coding``): mounted behind standard app authentication
+  for launching, inspecting, listing, and cancelling autonomous coding runs.
+- ``coding_callback_router`` (prefix ``/api/coding``): exposes ONLY
+  ``POST /api/coding/runs/{run_id}/callback`` verified via constant-time
+  ``hmac.compare_digest`` against a per-run cryptographic ``callback_token`` so
+  ephemeral Kubernetes sandbox pods can stream live status and PR outputs back
+  to the orchestrator.
+
+Persistence:
+- PostgreSQL table ``studio_coding_runs`` using static literal SQL strings only,
+  with graceful in-memory fallback when PostgreSQL is unavailable.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import hmac
+import importlib.util
+import json
+import logging
+import os
+import re
+import secrets
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Dict, List, Literal, Optional, Tuple
+
+from fastapi import APIRouter, Header, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
+
+try:
+    from .database import get_db_connection
+except ImportError:
+    from database import get_db_connection
+
+try:
+    from .kubernetes_sandbox_driver import k8s_sandbox_driver
+except ImportError:
+    from kubernetes_sandbox_driver import k8s_sandbox_driver
+
+try:
+    from . import integrations_store
+except ImportError:
+    try:
+        import integrations_store
+    except ImportError:  # pragma: no cover - optional fallback
+        integrations_store = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Routers
+# ---------------------------------------------------------------------------
+
+router = APIRouter(prefix="/api/coding", tags=["autonomous-coding"])
+coding_callback_router = APIRouter(
+    prefix="/api/coding", tags=["autonomous-coding-callback"]
+)
+
+# ---------------------------------------------------------------------------
+# Constants & Validation Patterns
+# ---------------------------------------------------------------------------
+
+DEFAULT_ORG_ID = "org_default"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_PYTHON_RUNNER_IMAGE = (
+    "ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest"
+)
+DEFAULT_REACT_RUNNER_IMAGE = "ghcr.io/fuzeone/fuzeagent/claude-runner-react-dev:latest"
+
+REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/-]+$")
+SLUG_CLEAN_PATTERN = re.compile(r"[^a-z0-9]+")
+
+TERMINAL_STATUSES = frozenset({"pr_opened", "failed", "cancelled"})
+MAX_STORED_LOG_LINES = 500
+_DB_COOLDOWN_SECONDS = 30.0
+_POD_WATCH_POLL_SECONDS = 5.0
+_POD_WATCH_MAX_SECONDS = 1900.0
+
+# ---------------------------------------------------------------------------
+# Static Literal SQL Statements (0 dynamic SQL)
+# ---------------------------------------------------------------------------
+
+_SQL_CREATE_CODING_RUNS_TABLE = """
+CREATE TABLE IF NOT EXISTS studio_coding_runs (
+    id TEXT PRIMARY KEY,
+    organization_id TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+"""
+
+_SQL_CREATE_CODING_RUNS_ORG_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_studio_coding_runs_org_updated
+ON studio_coding_runs (organization_id, updated_at DESC)
+"""
+
+_SQL_UPSERT_CODING_RUN = """
+INSERT INTO studio_coding_runs (id, organization_id, payload, updated_at)
+VALUES ($1, $2, $3::jsonb, NOW())
+ON CONFLICT (id) DO UPDATE SET
+    organization_id = EXCLUDED.organization_id,
+    payload = EXCLUDED.payload,
+    updated_at = NOW()
+"""
+
+_SQL_LIST_CODING_RUNS_BY_ORG = """
+SELECT payload
+FROM studio_coding_runs
+WHERE organization_id = $1
+ORDER BY updated_at DESC
+"""
+
+_SQL_SELECT_CODING_RUN_BY_ID = """
+SELECT payload
+FROM studio_coding_runs
+WHERE id = $1
+"""
+
+# ---------------------------------------------------------------------------
+# Module State & In-Memory Fallback
+# ---------------------------------------------------------------------------
+
+_tables_ready: bool = False
+_db_unavailable_until: float = 0.0
+_last_storage_mode: str = "memory"
+
+_MEM_CODING_RUNS: Dict[str, Dict[str, Any]] = {}
+_ACTIVE_TASKS: Dict[str, asyncio.Task[Any]] = {}
+_RUNNER_MODULE_CACHE: Optional[ModuleType] = None
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _slugify(value: str, max_len: int = 32) -> str:
+    cleaned = SLUG_CLEAN_PATTERN.sub("-", (value or "").lower()).strip("-")
+    if not cleaned:
+        return "task"
+    return cleaned[:max_len].strip("-") or "task"
+
+
+def _decode_payload(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return copy.deepcopy(raw)
+    if isinstance(raw, str):
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _public_run_view(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a sanitized copy of a coding run that NEVER exposes callback_token."""
+    safe = copy.deepcopy(record)
+    safe.pop("callback_token", None)
+    return safe
+
+
+def _append_log_lines(
+    existing_logs: List[str],
+    new_lines: List[str],
+    *,
+    timestamped: bool = False,
+) -> List[str]:
+    logs = list(existing_logs or [])
+    ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    for line in new_lines:
+        clean = str(line or "").strip()
+        if not clean:
+            continue
+        logs.append(f"[{ts}] {clean}" if timestamped else clean)
+    if len(logs) > MAX_STORED_LOG_LINES:
+        logs = logs[-MAX_STORED_LOG_LINES:]
+    return logs
+
+
+def _should_try_db() -> bool:
+    return time.monotonic() >= _db_unavailable_until
+
+
+def _mark_db_unavailable(exc: Exception) -> None:
+    global _db_unavailable_until, _last_storage_mode
+    _db_unavailable_until = time.monotonic() + _DB_COOLDOWN_SECONDS
+    _last_storage_mode = "memory"
+    logger.warning(
+        "Coding pipeline store PostgreSQL unavailable (%s); using in-memory fallback",
+        type(exc).__name__,
+    )
+
+
+async def _ensure_coding_runs_table(conn: Any) -> None:
+    global _tables_ready
+    if _tables_ready:
+        return
+    await conn.execute(_SQL_CREATE_CODING_RUNS_TABLE)
+    await conn.execute(_SQL_CREATE_CODING_RUNS_ORG_INDEX)
+    _tables_ready = True
+
+
+def reset_in_memory_runs(reset_db_probe: bool = False) -> None:
+    """Clear in-memory coding runs & active task references (for unit tests)."""
+    global _tables_ready, _db_unavailable_until, _last_storage_mode
+    _MEM_CODING_RUNS.clear()
+    for task in list(_ACTIVE_TASKS.values()):
+        if not task.done():
+            task.cancel()
+    _ACTIVE_TASKS.clear()
+    if reset_db_probe:
+        _tables_ready = False
+        _db_unavailable_until = 0.0
+        _last_storage_mode = "memory"
+
+
+# ---------------------------------------------------------------------------
+# Persistence Helpers (PostgreSQL + In-Memory Fallback)
+# ---------------------------------------------------------------------------
+
+
+async def _save_run(record: Dict[str, Any]) -> Dict[str, Any]:
+    global _last_storage_mode
+    run_id = str(record["id"])
+    org_id = str(record.get("organization_id") or DEFAULT_ORG_ID)
+    stored = copy.deepcopy(record)
+    stored["updated_at"] = _utc_now_iso()
+
+    if _should_try_db():
+        try:
+            async with get_db_connection() as conn:
+                await _ensure_coding_runs_table(conn)
+                await conn.execute(_SQL_UPSERT_CODING_RUN, run_id, org_id, stored)
+                _last_storage_mode = "postgresql"
+                _MEM_CODING_RUNS[run_id] = copy.deepcopy(stored)
+                return stored
+        except Exception as exc:
+            _mark_db_unavailable(exc)
+
+    _MEM_CODING_RUNS[run_id] = copy.deepcopy(stored)
+    return stored
+
+
+async def _get_run(run_id: str) -> Optional[Dict[str, Any]]:
+    global _last_storage_mode
+    if _should_try_db():
+        try:
+            async with get_db_connection() as conn:
+                await _ensure_coding_runs_table(conn)
+                row = await conn.fetchrow(_SQL_SELECT_CODING_RUN_BY_ID, run_id)
+                _last_storage_mode = "postgresql"
+                if row:
+                    return _decode_payload(row["payload"])
+                return None
+        except Exception as exc:
+            _mark_db_unavailable(exc)
+
+    mem = _MEM_CODING_RUNS.get(run_id)
+    return copy.deepcopy(mem) if mem else None
+
+
+async def _list_runs(organization_id: str = DEFAULT_ORG_ID) -> List[Dict[str, Any]]:
+    global _last_storage_mode
+    org_id = organization_id or DEFAULT_ORG_ID
+    if _should_try_db():
+        try:
+            async with get_db_connection() as conn:
+                await _ensure_coding_runs_table(conn)
+                rows = await conn.fetch(_SQL_LIST_CODING_RUNS_BY_ORG, org_id)
+                _last_storage_mode = "postgresql"
+                return [_decode_payload(r["payload"]) for r in rows]
+        except Exception as exc:
+            _mark_db_unavailable(exc)
+
+    matches = [
+        copy.deepcopy(r)
+        for r in _MEM_CODING_RUNS.values()
+        if (r.get("organization_id") or DEFAULT_ORG_ID) == org_id
+    ]
+    matches.sort(
+        key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""),
+        reverse=True,
+    )
+    return matches
+
+
+async def _apply_run_update(
+    run_id: str,
+    updates: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    existing = await _get_run(run_id)
+    if existing is None:
+        return None
+
+    updated = copy.deepcopy(existing)
+    new_logs: List[str] = []
+    if updates.get("log_line"):
+        new_logs.append(str(updates["log_line"]))
+    if isinstance(updates.get("log_lines"), list):
+        new_logs.extend(str(item) for item in updates["log_lines"] if item)
+    if new_logs:
+        updated["logs"] = _append_log_lines(updated.get("logs", []), new_logs)
+
+    for key in (
+        "status",
+        "step",
+        "branch",
+        "commit_sha",
+        "pr_url",
+        "pr_number",
+        "files_changed",
+        "diff_stat",
+        "error",
+        "pod_name",
+        "secret_name",
+        "network_policy_name",
+        "execution_mode",
+        "image",
+    ):
+        val = updates.get(key)
+        if val is not None:
+            updated[key] = val
+
+    if updated.get("status") in TERMINAL_STATUSES and not updated.get("completed_at"):
+        updated["completed_at"] = _utc_now_iso()
+
+    return await _save_run(updated)
+
+
+# ---------------------------------------------------------------------------
+# Pydantic Models
+# ---------------------------------------------------------------------------
+
+
+class CodingRunCreateRequest(BaseModel):
+    repo: str = Field(..., description="Target GitHub repository in owner/name format")
+    base_branch: str = Field(default="main", description="Base branch to branch from")
+    title: str = Field(
+        ..., min_length=1, max_length=250, description="Pull Request title"
+    )
+    prompt: str = Field(
+        ...,
+        min_length=1,
+        max_length=32000,
+        description="Autonomous engineering task prompt for Claude SDK",
+    )
+    agent_id: str = Field(default="python-dev", description="Studio agent identifier")
+    model: str = Field(
+        default=DEFAULT_CLAUDE_MODEL, description="Claude model identifier"
+    )
+    execution_target: Literal["k8s-sandbox", "orchestrator-worker"] = Field(
+        default="k8s-sandbox",
+        description="Execution backend: ephemeral K8s sandbox pod or orchestrator worker",
+    )
+    test_command: Optional[str] = Field(
+        default=None, description="Optional verification command to run before PR"
+    )
+    organization_id: str = Field(default=DEFAULT_ORG_ID)
+
+    @field_validator("repo")
+    @classmethod
+    def _validate_repo(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not REPO_PATTERN.match(cleaned) or ".." in cleaned:
+            raise ValueError(
+                "Repository must match 'owner/repo' with alphanumeric, '.', '_', or '-' characters only."
+            )
+        return cleaned
+
+    @field_validator("base_branch")
+    @classmethod
+    def _validate_base_branch(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if (
+            not cleaned
+            or not BRANCH_PATTERN.match(cleaned)
+            or ".." in cleaned
+            or cleaned.startswith("-")
+            or cleaned.startswith("/")
+            or cleaned.endswith("/")
+            or cleaned.endswith(".lock")
+        ):
+            raise ValueError("Invalid base_branch name.")
+        return cleaned
+
+
+class CodingRunCallbackPayload(BaseModel):
+    status: Optional[str] = None
+    step: Optional[str] = None
+    log_line: Optional[str] = None
+    log_lines: Optional[List[str]] = None
+    branch: Optional[str] = None
+    commit_sha: Optional[str] = None
+    pr_url: Optional[str] = None
+    pr_number: Optional[int] = None
+    files_changed: Optional[List[str]] = None
+    diff_stat: Optional[str] = None
+    error: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Credential Resolution & Runner Loading
+# ---------------------------------------------------------------------------
+
+
+def _extract_claude_creds(
+    record: Optional[Dict[str, Any]],
+) -> Tuple[str, str]:
+    """Extract (claude_code_oauth_token, anthropic_api_key) from an integration record."""
+    if not record:
+        return "", ""
+    secret = str(record.get("secret") or "").strip()
+    if not secret:
+        return "", ""
+    auth_mode = str(record.get("auth_mode") or "").strip().lower()
+    if auth_mode in ("oauth_token", "oauth") or secret.startswith("sk-ant-oat"):
+        return secret, ""
+    return "", secret
+
+
+async def _resolve_coding_credentials(
+    organization_id: str,
+) -> Dict[str, str]:
+    """Resolve GitHub + Claude credentials from integrations_store with env fallbacks."""
+    github_token = ""
+    claude_oauth_token = ""
+    anthropic_api_key = ""
+
+    if integrations_store is not None:
+        try:
+            gh_record = await integrations_store.get_integration_secret(
+                organization_id, "github"
+            )
+            if isinstance(gh_record, dict):
+                github_token = str(gh_record.get("secret") or "").strip()
+            elif isinstance(gh_record, str):
+                github_token = gh_record.strip()
+        except Exception as exc:
+            logger.warning(
+                "Failed to load GitHub integration secret (%s)", type(exc).__name__
+            )
+
+        try:
+            claude_record = await integrations_store.get_integration_secret(
+                organization_id, "claude"
+            )
+            if isinstance(claude_record, dict):
+                claude_oauth_token, anthropic_api_key = _extract_claude_creds(
+                    claude_record
+                )
+            elif isinstance(claude_record, str) and claude_record.strip():
+                val = claude_record.strip()
+                if val.startswith("sk-ant-oat"):
+                    claude_oauth_token = val
+                else:
+                    anthropic_api_key = val
+        except Exception as exc:
+            logger.warning(
+                "Failed to load Claude integration secret (%s)", type(exc).__name__
+            )
+
+    if not github_token:
+        github_token = (
+            os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
+        ).strip()
+    if not claude_oauth_token:
+        claude_oauth_token = (os.getenv("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+    if not anthropic_api_key:
+        anthropic_api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
+
+    missing: List[str] = []
+    if not github_token:
+        missing.append("GitHub (OAuth or Personal Access Token)")
+    if not claude_oauth_token and not anthropic_api_key:
+        missing.append("Claude (OAuth token or Anthropic API key)")
+
+    if missing:
+        missing_str = " and ".join(missing)
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Missing required integration credential(s): {missing_str}. "
+                "Please connect them in FuzeAgent Studio -> Integrations before "
+                "launching an autonomous coding run."
+            ),
+        )
+
+    return {
+        "github_token": github_token,
+        "claude_code_oauth_token": claude_oauth_token,
+        "anthropic_api_key": anthropic_api_key,
+    }
+
+
+def _select_runner_image(agent_id: str) -> str:
+    if (agent_id or "").strip().lower() == "react-dev":
+        return os.getenv("CLAUDE_RUNNER_REACT_IMAGE", DEFAULT_REACT_RUNNER_IMAGE)
+    return os.getenv("CLAUDE_RUNNER_PYTHON_IMAGE", DEFAULT_PYTHON_RUNNER_IMAGE)
+
+
+def _build_callback_url(run_id: str) -> str:
+    base = (
+        os.getenv("CODING_CALLBACK_BASE_URL")
+        or f"http://orchestrator.{k8s_sandbox_driver.namespace}.svc.cluster.local:8000"
+    ).rstrip("/")
+    return f"{base}/api/coding/runs/{run_id}/callback"
+
+
+def _load_code_pr_runner_module() -> ModuleType:
+    """Dynamically load `fuze-code-pr-runner.py` for orchestrator-worker mode."""
+    global _RUNNER_MODULE_CACHE
+    if _RUNNER_MODULE_CACHE is not None:
+        return _RUNNER_MODULE_CACHE
+
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[2]
+        / "containers"
+        / "claude-runner-base"
+        / "fuze-code-pr-runner.py",
+        Path("/usr/local/bin/fuze-code-pr-runner"),
+        here.parent / "fuze-code-pr-runner.py",
+    ]
+    for path in candidates:
+        if path.exists() and path.is_file():
+            spec = importlib.util.spec_from_file_location(
+                "fuze_code_pr_runner", str(path)
+            )
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                sys.modules["fuze_code_pr_runner"] = module
+                spec.loader.exec_module(module)
+                _RUNNER_MODULE_CACHE = module
+                return module
+
+    raise RuntimeError(
+        "fuze-code-pr-runner.py not found in workspace or container; "
+        "use execution_target='k8s-sandbox' to run inside a claude-runner pod."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Background Execution Workers (K8s Pod Watcher & Orchestrator Worker)
+# ---------------------------------------------------------------------------
+
+
+async def _watch_k8s_coding_pod(
+    run_id: str,
+    pod_name: str,
+    secret_name: Optional[str],
+    netpol_name: Optional[str],
+) -> None:
+    """Watch a K8s coding pod until terminal state, then clean up ephemeral resources."""
+    deadline = time.monotonic() + _POD_WATCH_MAX_SECONDS
+    try:
+        while time.monotonic() < deadline:
+            await asyncio.sleep(_POD_WATCH_POLL_SECONDS)
+            current = await _get_run(run_id)
+            if not current:
+                return
+            if current.get("status") in TERMINAL_STATUSES:
+                break
+
+            pod_status = await k8s_sandbox_driver.get_pod_status(pod_name)
+            phase = str(pod_status.get("phase") or "Unknown")
+
+            if phase in ("Succeeded", "Failed", "NotFound"):
+                # Re-check run state in case the final callback landed just before phase flip
+                await asyncio.sleep(1.0)
+                latest = await _get_run(run_id)
+                if latest and latest.get("status") not in TERMINAL_STATUSES:
+                    pod_logs = await k8s_sandbox_driver.get_sandbox_logs(
+                        pod_name, tail_lines=80
+                    )
+                    log_lines = [
+                        line for line in (pod_logs or "").splitlines() if line.strip()
+                    ][-40:]
+                    reason = pod_status.get("reason") or phase
+                    exit_code = pod_status.get("exitCode")
+                    err_msg = (
+                        f"Sandbox pod {pod_name} exited unexpectedly "
+                        f"(phase={phase}, reason={reason}, exit_code={exit_code})."
+                    )
+                    await _apply_run_update(
+                        run_id,
+                        {
+                            "status": "failed",
+                            "step": "pod_exited",
+                            "error": err_msg,
+                            "log_lines": log_lines,
+                        },
+                    )
+                break
+    except asyncio.CancelledError:
+        return
+    except Exception as exc:
+        logger.warning(
+            "Pod watcher error for run %s (%s): %s",
+            run_id,
+            pod_name,
+            type(exc).__name__,
+        )
+    finally:
+        _ACTIVE_TASKS.pop(run_id, None)
+        try:
+            await k8s_sandbox_driver.terminate_sandbox_pod(
+                pod_name=pod_name,
+                secret_name=secret_name,
+                netpol_name=netpol_name,
+            )
+        except Exception as exc:
+            logger.debug(
+                "Cleanup after coding pod %s raised %s", pod_name, type(exc).__name__
+            )
+
+
+async def _execute_in_orchestrator_worker(
+    run_id: str,
+    req: CodingRunCreateRequest,
+    feature_branch: str,
+    creds: Dict[str, str],
+) -> None:
+    """Execute `fuze-code-pr-runner.py` directly in an isolated temp workspace."""
+    loop = asyncio.get_running_loop()
+
+    def _on_progress_sync(update: Dict[str, Any]) -> None:
+        fut = asyncio.run_coroutine_threadsafe(_apply_run_update(run_id, update), loop)
+        try:
+            fut.result(timeout=10.0)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("Progress update persistence warning: %s", type(exc).__name__)
+
+    try:
+        runner_mod = _load_code_pr_runner_module()
+        config = runner_mod.CodingRunConfig(
+            target_repo=req.repo,
+            base_branch=req.base_branch,
+            feature_branch=feature_branch,
+            pr_title=req.title,
+            task_prompt=req.prompt,
+            claude_model=req.model,
+            test_command=req.test_command,
+            run_id=run_id,
+            agent_id=req.agent_id,
+            github_token=creds["github_token"],
+            claude_code_oauth_token=creds["claude_code_oauth_token"],
+            anthropic_api_key=creds["anthropic_api_key"],
+            callback_url="",
+            callback_token="",
+        )
+        result = await asyncio.to_thread(
+            runner_mod.run_coding_pipeline, config, _on_progress_sync
+        )
+        final_update: Dict[str, Any] = {
+            "status": result.status,
+            "step": "completed" if result.status == "pr_opened" else "failed",
+            "branch": result.branch or feature_branch,
+            "commit_sha": result.commit_sha,
+            "pr_url": result.pr_url,
+            "pr_number": result.pr_number,
+            "files_changed": result.files_changed,
+            "diff_stat": result.diff_stat,
+            "error": result.error,
+        }
+        await _apply_run_update(run_id, final_update)
+    except asyncio.CancelledError:
+        await _apply_run_update(
+            run_id,
+            {
+                "status": "cancelled",
+                "step": "cancelled",
+                "log_line": "Orchestrator worker execution cancelled.",
+            },
+        )
+        raise
+    except Exception as exc:
+        logger.error(
+            "Orchestrator worker coding run %s failed: %s",
+            run_id,
+            type(exc).__name__,
+        )
+        await _apply_run_update(
+            run_id,
+            {
+                "status": "failed",
+                "step": "failed",
+                "error": str(exc),
+                "log_line": f"Worker error: {exc}",
+            },
+        )
+    finally:
+        _ACTIVE_TASKS.pop(run_id, None)
+
+
+# ---------------------------------------------------------------------------
+# Authenticated Endpoints (`router`)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/runs")
+async def create_coding_run(req: CodingRunCreateRequest) -> Dict[str, Any]:
+    """Launch a new autonomous Claude SDK coding + GitHub PR run."""
+    org_id = req.organization_id or DEFAULT_ORG_ID
+    creds = await _resolve_coding_credentials(org_id)
+
+    run_id = f"run-{secrets.token_hex(6)}"
+    slug = _slugify(req.title)
+    feature_branch = f"fuzeagent/{slug}-{run_id[-6:]}"
+    callback_token = secrets.token_urlsafe(32)
+    now_iso = _utc_now_iso()
+
+    use_k8s = (
+        req.execution_target == "k8s-sandbox"
+        and k8s_sandbox_driver.k8s_core_api is not None
+    )
+    execution_mode = "k8s-sandbox" if use_k8s else "orchestrator-worker"
+
+    initial_run: Dict[str, Any] = {
+        "id": run_id,
+        "organization_id": org_id,
+        "repo": req.repo,
+        "base_branch": req.base_branch,
+        "branch": feature_branch,
+        "title": req.title,
+        "prompt": req.prompt,
+        "agent_id": req.agent_id,
+        "model": req.model,
+        "execution_target": req.execution_target,
+        "execution_mode": execution_mode,
+        "test_command": req.test_command,
+        "status": "queued",
+        "step": "queued",
+        "logs": _append_log_lines(
+            [],
+            [
+                f"Queued autonomous coding run {run_id} for {req.repo} "
+                f"(branch: {feature_branch}, mode: {execution_mode})."
+            ],
+            timestamped=True,
+        ),
+        "commit_sha": None,
+        "pr_url": None,
+        "pr_number": None,
+        "files_changed": [],
+        "diff_stat": None,
+        "error": None,
+        "pod_name": None,
+        "secret_name": None,
+        "network_policy_name": None,
+        "image": None,
+        "callback_token": callback_token,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "completed_at": None,
+    }
+    await _save_run(initial_run)
+
+    if use_k8s:
+        image = _select_runner_image(req.agent_id)
+        callback_url = _build_callback_url(run_id)
+        pod_secrets: Dict[str, str] = {
+            "GITHUB_TOKEN": creds["github_token"],
+            "CALLBACK_TOKEN": callback_token,
+        }
+        if creds["claude_code_oauth_token"]:
+            pod_secrets["CLAUDE_CODE_OAUTH_TOKEN"] = creds["claude_code_oauth_token"]
+        if creds["anthropic_api_key"]:
+            pod_secrets["ANTHROPIC_API_KEY"] = creds["anthropic_api_key"]
+
+        pod_env: Dict[str, str] = {
+            "TARGET_REPO": req.repo,
+            "BASE_BRANCH": req.base_branch,
+            "FEATURE_BRANCH": feature_branch,
+            "PR_TITLE": req.title,
+            "TASK_PROMPT": req.prompt,
+            "CLAUDE_MODEL": req.model,
+            "RUN_ID": run_id,
+            "AGENT_ID": req.agent_id,
+            "CALLBACK_URL": callback_url,
+        }
+        if req.test_command:
+            pod_env["TEST_COMMAND"] = req.test_command
+
+        spawn_res = await k8s_sandbox_driver.spawn_sandbox_pod(
+            template_id=f"code-{req.agent_id}",
+            image=image,
+            env_vars=pod_env,
+            secrets=pod_secrets,
+            network_isolation="outbound-only",
+            timeout_seconds=1800,
+            command=["/usr/local/bin/fuze-code-pr-runner"],
+            agent_id=req.agent_id,
+        )
+
+        if spawn_res.get("error"):
+            updated = await _apply_run_update(
+                run_id,
+                {
+                    "status": "failed",
+                    "step": "pod_spawn_failed",
+                    "error": f"Failed to spawn Kubernetes sandbox pod: {spawn_res['error']}",
+                    "pod_name": spawn_res.get("podName"),
+                    "secret_name": spawn_res.get("secretName"),
+                    "network_policy_name": spawn_res.get("networkPolicyName"),
+                    "image": spawn_res.get("image") or image,
+                    "log_line": f"Failed to spawn K8s pod: {spawn_res['error']}",
+                },
+            )
+            return _public_run_view(updated or initial_run)
+
+        updated = await _apply_run_update(
+            run_id,
+            {
+                "status": "running",
+                "step": "pod_spawned",
+                "pod_name": spawn_res.get("podName"),
+                "secret_name": spawn_res.get("secretName"),
+                "network_policy_name": spawn_res.get("networkPolicyName"),
+                "image": spawn_res.get("image") or image,
+                "log_line": (
+                    f"Spawned K8s sandbox pod {spawn_res.get('podName')} "
+                    f"with image {spawn_res.get('image') or image}."
+                ),
+            },
+        )
+
+        watcher = asyncio.create_task(
+            _watch_k8s_coding_pod(
+                run_id=run_id,
+                pod_name=str(spawn_res.get("podName") or ""),
+                secret_name=spawn_res.get("secretName"),
+                netpol_name=spawn_res.get("networkPolicyName"),
+            )
+        )
+        _ACTIVE_TASKS[run_id] = watcher
+        return _public_run_view(updated or initial_run)
+
+    # Orchestrator-worker mode (explicitly requested or K8s cluster unavailable)
+    updated = await _apply_run_update(
+        run_id,
+        {
+            "status": "running",
+            "step": "worker_started",
+            "execution_mode": "orchestrator-worker",
+            "log_line": "Launching autonomous coding pipeline in orchestrator worker...",
+        },
+    )
+    worker_task = asyncio.create_task(
+        _execute_in_orchestrator_worker(
+            run_id=run_id,
+            req=req,
+            feature_branch=feature_branch,
+            creds=creds,
+        )
+    )
+    _ACTIVE_TASKS[run_id] = worker_task
+    return _public_run_view(updated or initial_run)
+
+
+@router.get("/runs")
+async def list_coding_runs(
+    organization_id: str = Query(default=DEFAULT_ORG_ID),
+) -> Dict[str, Any]:
+    """List autonomous coding runs for an organization (newest first)."""
+    runs = await _list_runs(organization_id)
+    public_runs = [_public_run_view(r) for r in runs]
+    return {
+        "organization_id": organization_id,
+        "runs": public_runs,
+        "total": len(public_runs),
+    }
+
+
+@router.get("/runs/{run_id}")
+async def get_coding_run(run_id: str) -> Dict[str, Any]:
+    """Return details for a single autonomous coding run."""
+    run = await _get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Coding run '{run_id}' not found.")
+
+    view = _public_run_view(run)
+    pod_name = view.get("pod_name")
+    if (
+        pod_name
+        and k8s_sandbox_driver.k8s_core_api is not None
+        and len(view.get("logs") or []) < 5
+    ):
+        pod_logs = await k8s_sandbox_driver.get_sandbox_logs(pod_name, tail_lines=80)
+        if pod_logs and not pod_logs.startswith("Unable to fetch logs"):
+            view["pod_logs"] = pod_logs
+            extra_lines = [line for line in pod_logs.splitlines() if line.strip()][-40:]
+            if extra_lines:
+                view["logs"] = _append_log_lines(view.get("logs") or [], extra_lines)
+
+    return view
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_coding_run(run_id: str) -> Dict[str, Any]:
+    """Cancel an in-progress autonomous coding run and terminate its sandbox pod."""
+    run = await _get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Coding run '{run_id}' not found.")
+
+    task = _ACTIVE_TASKS.pop(run_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+
+    pod_name = run.get("pod_name")
+    if pod_name:
+        await k8s_sandbox_driver.terminate_sandbox_pod(
+            pod_name=str(pod_name),
+            secret_name=run.get("secret_name"),
+            netpol_name=run.get("network_policy_name"),
+        )
+
+    updated = await _apply_run_update(
+        run_id,
+        {
+            "status": "cancelled",
+            "step": "cancelled",
+            "log_line": "Coding run cancelled by user.",
+        },
+    )
+    return _public_run_view(updated or run)
+
+
+# ---------------------------------------------------------------------------
+# Per-Run Token Authenticated Pod Callback Endpoint (`coding_callback_router`)
+# ---------------------------------------------------------------------------
+
+
+@coding_callback_router.post("/runs/{run_id}/callback")
+async def coding_run_callback(
+    run_id: str,
+    payload: CodingRunCallbackPayload,
+    x_fuze_callback_token: Optional[str] = Header(
+        default=None, alias="X-Fuze-Callback-Token"
+    ),
+) -> Dict[str, Any]:
+    """Receive live status, logs, and PR metadata from a running sandbox pod."""
+    run = await _get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Coding run '{run_id}' not found.")
+
+    expected_token = str(run.get("callback_token") or "")
+    provided_token = str(x_fuze_callback_token or "")
+    if not expected_token or not provided_token:
+        raise HTTPException(status_code=401, detail="Missing callback token.")
+    if not hmac.compare_digest(expected_token, provided_token):
+        raise HTTPException(status_code=401, detail="Invalid callback token.")
+
+    updated = await _apply_run_update(run_id, payload.model_dump(exclude_none=True))
+    return {
+        "ok": True,
+        "run": _public_run_view(updated or run),
+    }

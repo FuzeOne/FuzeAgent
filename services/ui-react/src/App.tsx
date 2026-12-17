@@ -22,6 +22,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
+  GitPullRequest,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
 import TasksView from './components/TasksView';
@@ -38,6 +39,7 @@ import {
   TemplatesAndImagesGrid,
   OrchestratorChatStudio,
   AgentEnvSetupStudio,
+  IntegrationsAndCodingStudio,
   AgentPersonaAvatarStudio,
   CommandPalette,
   ToastBanner,
@@ -67,6 +69,11 @@ const NAV_META: Record<
   agents: {
     title: 'Agents Fleet',
     subtitle: 'Grid cards for active AI agents, paired human leads & sandbox telemetry',
+    group: 'Command',
+  },
+  coding: {
+    title: 'GitHub & Claude PR Studio',
+    subtitle: 'Connect GitHub OAuth & Claude SDK auth, clone repos, code features & submit PRs',
     group: 'Command',
   },
   templates: {
@@ -184,13 +191,14 @@ function FuzeAgentDashboard() {
         { id: 'org-chart', label: 'Org Chart', icon: '🕸️', order: 1 },
         { id: 'chat', label: 'Orchestrator & Chat', icon: '💬', order: 2 },
         { id: 'agents', label: 'Agents Fleet', icon: '🤖', order: 3 },
-        { id: 'templates', label: 'Templates & Images', icon: '📦', order: 4 },
-        { id: 'env-setup', label: 'Agent Env Setup', icon: '⚙️', order: 5 },
-        { id: 'brains', label: 'Brains & Memory', icon: '🧠', order: 6 },
-        { id: 'personas', label: 'Persona Studio', icon: '🎨', order: 7 },
-        { id: 'tasks', label: 'Tasks', icon: '📋', order: 8 },
-        { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 9 },
-        { id: 'escalations', label: 'Escalations', icon: '⚡', order: 10 },
+        { id: 'coding', label: 'GitHub & PR Studio', icon: '🚀', order: 4 },
+        { id: 'templates', label: 'Templates & Images', icon: '📦', order: 5 },
+        { id: 'env-setup', label: 'Agent Env Setup', icon: '⚙️', order: 6 },
+        { id: 'brains', label: 'Brains & Memory', icon: '🧠', order: 7 },
+        { id: 'personas', label: 'Persona Studio', icon: '🎨', order: 8 },
+        { id: 'tasks', label: 'Tasks', icon: '📋', order: 9 },
+        { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 10 },
+        { id: 'escalations', label: 'Escalations', icon: '⚡', order: 11 },
       ]);
     }
 
@@ -432,6 +440,13 @@ function FuzeAgentDashboard() {
           label: 'Agents Fleet',
           icon: <Bot size={16} />,
           badge: String(studioAgents.length),
+        },
+        {
+          id: 'coding',
+          label: 'GitHub & PR Studio',
+          icon: <GitPullRequest size={16} />,
+          badge: 'SDK',
+          badgeTone: 'live',
         },
       ],
     },
@@ -781,6 +796,13 @@ function FuzeAgentDashboard() {
               onViewInOrgChart={handleViewOrgChart}
               onManageBrains={handleManageBrains}
               onCreateAgent={() => setShowCreateModal(true)}
+            />
+          )}
+
+          {activeSection === 'coding' && (
+            <IntegrationsAndCodingStudio
+              agents={studioAgents}
+              organizationId={currentOrganization?.id || 'org_default'}
             />
           )}
 
