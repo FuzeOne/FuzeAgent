@@ -691,8 +691,8 @@ async def _execute_in_orchestrator_worker(
             {
                 "status": "failed",
                 "step": "failed",
-                "error": str(exc),
-                "log_line": f"Worker error: {exc}",
+                "error": "Autonomous coding execution failed. Inspect orchestrator logs for diagnostics.",
+                "log_line": f"Worker execution failed ({type(exc).__name__}).",
             },
         )
     finally:

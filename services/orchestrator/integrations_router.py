@@ -701,6 +701,14 @@ async def disconnect_integration(
 # ---------------------------------------------------------------------------
 
 
+_GITHUB_OAUTH_ERROR_MESSAGES: Dict[str, str] = {
+    "access_denied": "GitHub authorization was cancelled by the user.",
+    "application_suspended": "The configured GitHub OAuth application is suspended.",
+    "redirect_uri_mismatch": "GitHub OAuth redirect URI mismatch.",
+    "incorrect_client_credentials": "GitHub OAuth client credentials are invalid.",
+}
+
+
 @public_oauth_router.get("/github/oauth/callback", response_class=HTMLResponse)
 async def github_oauth_callback(
     code: Optional[str] = Query(default=None),
@@ -710,15 +718,21 @@ async def github_oauth_callback(
 ) -> HTMLResponse:
     """Handle GitHub OAuth browser redirect, verify CSRF state, and store token."""
     if error:
-        desc = error_description or error
+        safe_error_code = (
+            error if error in _GITHUB_OAUTH_ERROR_MESSAGES else "authorization_failed"
+        )
+        safe_message = _GITHUB_OAUTH_ERROR_MESSAGES.get(
+            safe_error_code,
+            "GitHub authorization did not complete. Please retry from FuzeAgent Studio.",
+        )
         return _render_oauth_callback_html(
             title="GitHub Authorization Cancelled",
             heading="GitHub Authorization Failed",
-            message=f"GitHub returned an error: {desc}",
+            message=safe_message,
             post_message_payload={
                 "type": "fuzeagent:github-oauth-complete",
                 "status": "error",
-                "error": error,
+                "error": safe_error_code,
             },
             status_code=400,
         )

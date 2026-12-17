@@ -642,7 +642,8 @@ class KubernetesSandboxDriver:
             )
             return logs
         except Exception as e:
-            return f"Unable to fetch logs for {pod_name}: {e}"
+            logger.debug("Unable to fetch logs for %s (%s)", pod_name, type(e).__name__)
+            return f"Unable to fetch logs for {pod_name}"
 
     async def execute_in_sandbox_pod(
         self,
