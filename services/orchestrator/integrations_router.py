@@ -10,8 +10,6 @@ Exports two routers:
 
 from __future__ import annotations
 
-import html
-import json
 import logging
 import os
 import time
@@ -156,35 +154,20 @@ async def _fetch_github_user(token: str) -> Dict[str, Any]:
     }
 
 
-def _safe_js_json(payload: Dict[str, Any]) -> str:
-    """Serialize JSON safely for inline <script> blocks without XSS vectors."""
-    return (
-        json.dumps(payload)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
+def _build_static_oauth_html(
+    *, title: str, heading: str, message: str, status_token: str, error_token: str = ""
+) -> str:
+    payload_literal = (
+        '{"type":"fuzeagent:github-oauth-complete","status":"connected"}'
+        if status_token == "connected"
+        else f'{{"type":"fuzeagent:github-oauth-complete","status":"error","error":"{error_token}"}}'
     )
-
-
-def _render_oauth_callback_html(
-    *,
-    title: str,
-    heading: str,
-    message: str,
-    post_message_payload: Dict[str, Any],
-    status_code: int = 200,
-) -> HTMLResponse:
-    safe_title = html.escape(title, quote=True)
-    safe_heading = html.escape(heading, quote=True)
-    safe_message = html.escape(message, quote=True)
-    safe_payload_js = _safe_js_json(post_message_payload)
-
-    body = (
+    return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
         "<head>\n"
         '  <meta charset="utf-8" />\n'
-        f"  <title>{safe_title}</title>\n"
+        f"  <title>{title}</title>\n"
         "  <style>"
         "body{font-family:system-ui,-apple-system,sans-serif;background:#0b1020;"
         "color:#e2e8f0;display:flex;align-items:center;justify-content:center;"
@@ -197,13 +180,13 @@ def _render_oauth_callback_html(
         "</head>\n"
         "<body>\n"
         '  <div class="card">\n'
-        f"    <h1>{safe_heading}</h1>\n"
-        f"    <p>{safe_message}</p>\n"
+        f"    <h1>{heading}</h1>\n"
+        f"    <p>{message}</p>\n"
         f'    <a href="{_OAUTH_RETURN_PATH}">Return to FuzeAgent Studio</a>\n'
         "  </div>\n"
         "  <script>\n"
         "    (function () {\n"
-        f"      var payload = {safe_payload_js};\n"
+        f"      var payload = {payload_literal};\n"
         "      try {\n"
         "        if (window.opener && !window.opener.closed) {\n"
         "          window.opener.postMessage(payload, window.location.origin);\n"
@@ -219,8 +202,108 @@ def _render_oauth_callback_html(
         "</body>\n"
         "</html>\n"
     )
+
+
+_OAUTH_STATIC_RESPONSES: Dict[str, tuple[int, str]] = {
+    "connected": (
+        200,
+        _build_static_oauth_html(
+            title="GitHub Connected",
+            heading="GitHub Connected",
+            message="GitHub authorization succeeded. Returning to FuzeAgent Studio...",
+            status_token="connected",
+        ),
+    ),
+    "access_denied": (
+        400,
+        _build_static_oauth_html(
+            title="GitHub Authorization Cancelled",
+            heading="GitHub Authorization Failed",
+            message="GitHub authorization was cancelled by the user.",
+            status_token="error",
+            error_token="access_denied",
+        ),
+    ),
+    "authorization_failed": (
+        400,
+        _build_static_oauth_html(
+            title="GitHub Authorization Failed",
+            heading="GitHub Authorization Failed",
+            message="GitHub authorization did not complete. Please retry from FuzeAgent Studio.",
+            status_token="error",
+            error_token="authorization_failed",
+        ),
+    ),
+    "invalid_state": (
+        400,
+        _build_static_oauth_html(
+            title="Invalid OAuth State",
+            heading="Invalid or Expired OAuth Session",
+            message="The OAuth state token is invalid or expired. Please restart GitHub sign-in from FuzeAgent Studio.",
+            status_token="error",
+            error_token="invalid_state",
+        ),
+    ),
+    "missing_code": (
+        400,
+        _build_static_oauth_html(
+            title="Missing Authorization Code",
+            heading="Missing Authorization Code",
+            message="GitHub did not return an authorization code.",
+            status_token="error",
+            error_token="missing_code",
+        ),
+    ),
+    "oauth_not_configured": (
+        500,
+        _build_static_oauth_html(
+            title="GitHub OAuth Not Configured",
+            heading="GitHub OAuth Not Configured",
+            message="GITHUB_OAUTH_CLIENT_ID or GITHUB_OAUTH_CLIENT_SECRET is not configured on the server.",
+            status_token="error",
+            error_token="oauth_not_configured",
+        ),
+    ),
+    "token_exchange_failed": (
+        502,
+        _build_static_oauth_html(
+            title="GitHub OAuth Error",
+            heading="Token Exchange Failed",
+            message="Unable to complete token exchange with GitHub.",
+            status_token="error",
+            error_token="token_exchange_failed",
+        ),
+    ),
+    "token_rejected": (
+        400,
+        _build_static_oauth_html(
+            title="GitHub OAuth Error",
+            heading="GitHub Token Exchange Rejected",
+            message="GitHub did not issue an access token for this authorization code.",
+            status_token="error",
+            error_token="token_rejected",
+        ),
+    ),
+    "profile_fetch_failed": (
+        502,
+        _build_static_oauth_html(
+            title="GitHub Profile Error",
+            heading="Unable to Verify GitHub Profile",
+            message="GitHub access token was issued but user verification failed.",
+            status_token="error",
+            error_token="profile_fetch_failed",
+        ),
+    ),
+}
+
+
+def _static_oauth_response(outcome_key: str) -> HTMLResponse:
+    """Return a strictly static prebuilt HTMLResponse (zero dynamic interpolation)."""
+    status_code, html_body = _OAUTH_STATIC_RESPONSES.get(
+        outcome_key, _OAUTH_STATIC_RESPONSES["authorization_failed"]
+    )
     return HTMLResponse(
-        content=body,
+        content=html_body,
         status_code=status_code,
         headers={"Cache-Control": "no-store"},
     )
@@ -701,14 +784,6 @@ async def disconnect_integration(
 # ---------------------------------------------------------------------------
 
 
-_GITHUB_OAUTH_ERROR_MESSAGES: Dict[str, str] = {
-    "access_denied": "GitHub authorization was cancelled by the user.",
-    "application_suspended": "The configured GitHub OAuth application is suspended.",
-    "redirect_uri_mismatch": "GitHub OAuth redirect URI mismatch.",
-    "incorrect_client_credentials": "GitHub OAuth client credentials are invalid.",
-}
-
-
 @public_oauth_router.get("/github/oauth/callback", response_class=HTMLResponse)
 async def github_oauth_callback(
     code: Optional[str] = Query(default=None),
@@ -718,69 +793,21 @@ async def github_oauth_callback(
 ) -> HTMLResponse:
     """Handle GitHub OAuth browser redirect, verify CSRF state, and store token."""
     if error:
-        safe_error_code = (
-            error if error in _GITHUB_OAUTH_ERROR_MESSAGES else "authorization_failed"
-        )
-        safe_message = _GITHUB_OAUTH_ERROR_MESSAGES.get(
-            safe_error_code,
-            "GitHub authorization did not complete. Please retry from FuzeAgent Studio.",
-        )
-        return _render_oauth_callback_html(
-            title="GitHub Authorization Cancelled",
-            heading="GitHub Authorization Failed",
-            message=safe_message,
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": safe_error_code,
-            },
-            status_code=400,
+        return _static_oauth_response(
+            "access_denied" if error == "access_denied" else "authorization_failed"
         )
 
     state_record = integrations_store.consume_oauth_state(state or "")
     if not state_record or state_record.get("provider") != "github":
-        return _render_oauth_callback_html(
-            title="Invalid OAuth State",
-            heading="Invalid or Expired OAuth Session",
-            message=(
-                "The OAuth state token is invalid or expired. "
-                "Please restart GitHub sign-in from FuzeAgent Studio."
-            ),
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": "invalid_state",
-            },
-            status_code=400,
-        )
+        return _static_oauth_response("invalid_state")
 
     if not code or not code.strip():
-        return _render_oauth_callback_html(
-            title="Missing Authorization Code",
-            heading="Missing Authorization Code",
-            message="GitHub did not return an authorization code.",
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": "missing_code",
-            },
-            status_code=400,
-        )
+        return _static_oauth_response("missing_code")
 
     client_id = (os.getenv("GITHUB_OAUTH_CLIENT_ID") or "").strip()
     client_secret = (os.getenv("GITHUB_OAUTH_CLIENT_SECRET") or "").strip()
     if not client_id or not client_secret:
-        return _render_oauth_callback_html(
-            title="GitHub OAuth Not Configured",
-            heading="GitHub OAuth Not Configured",
-            message="GITHUB_OAUTH_CLIENT_ID or GITHUB_OAUTH_CLIENT_SECRET is not configured on the server.",
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": "oauth_not_configured",
-            },
-            status_code=500,
-        )
+        return _static_oauth_response("oauth_not_configured")
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -796,17 +823,7 @@ async def github_oauth_callback(
             )
     except httpx.HTTPError as exc:
         logger.warning("GitHub OAuth token exchange failed (%s)", type(exc).__name__)
-        return _render_oauth_callback_html(
-            title="GitHub OAuth Error",
-            heading="Token Exchange Failed",
-            message="Unable to complete token exchange with GitHub.",
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": "token_exchange_failed",
-            },
-            status_code=502,
-        )
+        return _static_oauth_response("token_exchange_failed")
 
     token_data = token_resp.json() if token_resp.content else {}
     access_token = (
@@ -815,32 +832,12 @@ async def github_oauth_callback(
         else ""
     )
     if token_resp.status_code >= 400 or not access_token:
-        return _render_oauth_callback_html(
-            title="GitHub OAuth Error",
-            heading="GitHub Token Exchange Rejected",
-            message="GitHub did not issue an access token for this authorization code.",
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": "token_rejected",
-            },
-            status_code=400,
-        )
+        return _static_oauth_response("token_rejected")
 
     try:
         profile = await _fetch_github_user(access_token)
     except HTTPException:
-        return _render_oauth_callback_html(
-            title="GitHub Profile Error",
-            heading="Unable to Verify GitHub Profile",
-            message="GitHub access token was issued but user verification failed.",
-            post_message_payload={
-                "type": "fuzeagent:github-oauth-complete",
-                "status": "error",
-                "error": "profile_fetch_failed",
-            },
-            status_code=502,
-        )
+        return _static_oauth_response("profile_fetch_failed")
 
     await integrations_store.save_integration(
         organization_id=state_record["organization_id"],
@@ -850,15 +847,4 @@ async def github_oauth_callback(
         metadata=profile,
     )
 
-    login = str(profile.get("login") or "")
-    return _render_oauth_callback_html(
-        title="GitHub Connected",
-        heading="GitHub Connected",
-        message=f"Connected as @{login}. Returning to FuzeAgent Studio...",
-        post_message_payload={
-            "type": "fuzeagent:github-oauth-complete",
-            "status": "connected",
-            "login": login,
-        },
-        status_code=200,
-    )
+    return _static_oauth_response("connected")
