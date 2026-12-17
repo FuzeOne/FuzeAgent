@@ -91,8 +91,8 @@ function connect() {
             timestamp: new Date().toISOString(),
           }));
 
-          // Run Claude Code CLI if API key is present and not explicitly disabled, else execute shell command directly
-          const hasClaude = !!process.env.ANTHROPIC_API_KEY && process.env.USE_CLAUDE_CLI !== 'false';
+          // Run Claude Code CLI if API key or OAuth token is present and not explicitly disabled, else execute shell command directly
+          const hasClaude = Boolean(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN) && process.env.USE_CLAUDE_CLI !== 'false';
           const isExplicitCommand = msg.action === 'execute' || prompt.startsWith('!') || prompt.startsWith('$') || prompt.startsWith('bash ');
           
           let cmd;

@@ -283,6 +283,135 @@ export interface SandboxLaunchResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Integrations (GitHub OAuth/PAT + Claude OAuth/API Key) & Autonomous PR Runs
+// ---------------------------------------------------------------------------
+
+export interface IntegrationProviderStatus {
+  connected: boolean;
+  source: 'vault' | 'cluster_env' | 'none' | string;
+  auth_mode?: string;
+  masked_token?: string;
+  metadata?: Record<string, unknown>;
+  updated_at?: string;
+}
+
+export interface IntegrationsStatusResponse {
+  organization_id: string;
+  github: IntegrationProviderStatus;
+  claude: IntegrationProviderStatus;
+  oauth_config: {
+    github_oauth_configured: boolean;
+    github_client_id?: string | null;
+    public_base_url: string;
+  };
+}
+
+export interface GitHubRepoSummary {
+  full_name: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  default_branch: string;
+  html_url: string;
+  updated_at?: string;
+}
+
+export interface CodingRunRecord {
+  id: string;
+  organization_id: string;
+  repo: string;
+  base_branch: string;
+  feature_branch: string;
+  title: string;
+  prompt: string;
+  agent_id: string;
+  model: string;
+  execution_target: 'k8s-sandbox' | 'orchestrator-worker' | string;
+  status:
+    | 'queued'
+    | 'cloning'
+    | 'coding'
+    | 'testing'
+    | 'pushing'
+    | 'pr_opened'
+    | 'failed'
+    | 'cancelled'
+    | string;
+  step?: string;
+  pod_name?: string | null;
+  commit_sha?: string | null;
+  pr_url?: string | null;
+  pr_number?: number | null;
+  files_changed: string[];
+  diff_stat?: string | null;
+  error?: string | null;
+  logs: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GitHubOAuthStartResponse {
+  authorize_url?: string;
+  url?: string;
+  state?: string;
+  configured?: boolean;
+  detail?: string;
+  [key: string]: unknown;
+}
+
+export interface GitHubDeviceStartResponse {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete?: string;
+  expires_in?: number;
+  interval?: number;
+  [key: string]: unknown;
+}
+
+export interface GitHubDevicePollResponse {
+  status: 'authorized' | 'connected' | 'pending' | 'slow_down' | 'expired' | 'error' | string;
+  connected?: boolean;
+  interval?: number;
+  detail?: string;
+  github?: IntegrationProviderStatus;
+  [key: string]: unknown;
+}
+
+export interface ConnectClaudeCredentialPayload {
+  token: string;
+  auth_mode: 'oauth_token' | 'api_key';
+  model?: string;
+  organization_id?: string;
+  verify?: boolean;
+}
+
+export interface ClaudeConnectionTestResponse {
+  ok?: boolean;
+  connected?: boolean;
+  status?: string;
+  auth_mode?: string;
+  model?: string;
+  latency_ms?: number;
+  response_preview?: string;
+  detail?: string;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface LaunchCodingRunPayload {
+  repo: string;
+  base_branch?: string;
+  title: string;
+  prompt: string;
+  agent_id?: string;
+  model?: string;
+  execution_target?: 'k8s-sandbox' | 'orchestrator-worker';
+  test_command?: string;
+  organization_id?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Internal Helpers
 // ---------------------------------------------------------------------------
 
@@ -798,5 +927,135 @@ export const studioApi = {
     if (!token) return base;
     const separator = base.includes('?') ? '&' : '?';
     return `${base}${separator}token=${encodeURIComponent(token)}`;
+  },
+
+  // Integrations (GitHub OAuth / Device Flow / PAT & Claude OAuth / API Key)
+  async getIntegrationsStatus(orgId = 'org_default'): Promise<IntegrationsStatusResponse> {
+    const res = await studioHttp.get<IntegrationsStatusResponse>('/integrations/status', {
+      params: { organization_id: orgId },
+    });
+    return res.data;
+  },
+
+  async startGitHubOAuth(orgId = 'org_default'): Promise<GitHubOAuthStartResponse> {
+    const res = await studioHttp.get<GitHubOAuthStartResponse>('/integrations/github/oauth/start', {
+      params: { organization_id: orgId },
+    });
+    return res.data;
+  },
+
+  async startGitHubDeviceFlow(
+    clientId?: string,
+    orgId = 'org_default'
+  ): Promise<GitHubDeviceStartResponse> {
+    const res = await studioHttp.post<GitHubDeviceStartResponse>('/integrations/github/device/start', {
+      organization_id: orgId,
+      ...(clientId ? { client_id: clientId } : {}),
+    });
+    return res.data;
+  },
+
+  async pollGitHubDeviceFlow(
+    deviceCode: string,
+    clientId?: string,
+    orgId = 'org_default'
+  ): Promise<GitHubDevicePollResponse> {
+    const res = await studioHttp.post<GitHubDevicePollResponse>('/integrations/github/device/poll', {
+      device_code: deviceCode,
+      organization_id: orgId,
+      ...(clientId ? { client_id: clientId } : {}),
+    });
+    return res.data;
+  },
+
+  async connectGitHubToken(
+    token: string,
+    orgId = 'org_default',
+    authMode = 'pat'
+  ): Promise<Record<string, unknown>> {
+    const res = await studioHttp.post<Record<string, unknown>>('/integrations/github/connect', {
+      token,
+      organization_id: orgId,
+      auth_mode: authMode,
+    });
+    return res.data;
+  },
+
+  async listGitHubRepos(orgId = 'org_default', q?: string): Promise<GitHubRepoSummary[]> {
+    const res = await studioHttp.get('/integrations/github/repos', {
+      params: {
+        organization_id: orgId,
+        ...(q ? { q } : {}),
+      },
+    });
+    const repos = extractList<GitHubRepoSummary>(res.data, 'repos');
+    return repos.length > 0 ? repos : extractList<GitHubRepoSummary>(res.data, 'repositories');
+  },
+
+  async connectClaudeCredential(
+    payload: ConnectClaudeCredentialPayload
+  ): Promise<Record<string, unknown>> {
+    const res = await studioHttp.post<Record<string, unknown>>('/integrations/claude/connect', {
+      organization_id: payload.organization_id ?? 'org_default',
+      ...payload,
+    });
+    return res.data;
+  },
+
+  async testClaudeConnection(orgId = 'org_default'): Promise<ClaudeConnectionTestResponse> {
+    const res = await studioHttp.post<ClaudeConnectionTestResponse>('/integrations/claude/test', {
+      organization_id: orgId,
+    });
+    return res.data;
+  },
+
+  async disconnectIntegration(
+    provider: 'github' | 'claude',
+    orgId = 'org_default'
+  ): Promise<{ disconnected: boolean; provider: string }> {
+    const res = await studioHttp.delete<{ disconnected?: boolean; provider?: string }>(
+      `/integrations/${provider}`,
+      {
+        params: { organization_id: orgId },
+      }
+    );
+    return {
+      disconnected: res.data?.disconnected ?? true,
+      provider: res.data?.provider ?? provider,
+    };
+  },
+
+  // Autonomous Coding & Pull Request Runs
+  async listCodingRuns(orgId = 'org_default'): Promise<CodingRunRecord[]> {
+    const res = await studioHttp.get('/coding/runs', {
+      params: { organization_id: orgId },
+    });
+    return extractList<CodingRunRecord>(res.data, 'runs');
+  },
+
+  async getCodingRun(runId: string, orgId = 'org_default'): Promise<CodingRunRecord> {
+    const res = await studioHttp.get<CodingRunRecord | { run: CodingRunRecord }>(
+      `/coding/runs/${encodeURIComponent(runId)}`,
+      {
+        params: { organization_id: orgId },
+      }
+    );
+    return 'run' in res.data ? res.data.run : res.data;
+  },
+
+  async launchCodingRun(payload: LaunchCodingRunPayload): Promise<CodingRunRecord> {
+    const res = await studioHttp.post<CodingRunRecord | { run: CodingRunRecord }>('/coding/runs', {
+      organization_id: payload.organization_id ?? 'org_default',
+      ...payload,
+    });
+    return 'run' in res.data ? res.data.run : res.data;
+  },
+
+  async cancelCodingRun(runId: string, orgId = 'org_default'): Promise<CodingRunRecord> {
+    const res = await studioHttp.post<CodingRunRecord | { run: CodingRunRecord }>(
+      `/coding/runs/${encodeURIComponent(runId)}/cancel`,
+      { organization_id: orgId }
+    );
+    return 'run' in res.data ? res.data.run : res.data;
   },
 };

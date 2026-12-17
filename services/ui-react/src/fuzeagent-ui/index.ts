@@ -14,6 +14,9 @@ export type { OrchestratorChatStudioProps } from './OrchestratorChatStudio';
 export { AgentEnvSetupStudio } from './AgentEnvSetupStudio';
 export type { AgentEnvSetupStudioProps } from './AgentEnvSetupStudio';
 
+export { IntegrationsAndCodingStudio } from './IntegrationsAndCodingStudio';
+export type { IntegrationsAndCodingStudioProps } from './IntegrationsAndCodingStudio';
+
 export { CommandPalette } from './CommandPalette';
 export type { CommandPaletteProps } from './CommandPalette';
 

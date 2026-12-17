@@ -25,8 +25,27 @@ except ImportError:
     )
 
 
+LEGACY_CLAUDE_RUNNER_PREFIX = "ghcr.io/izzywdev/fuzeagent/claude-runner-"
+CANONICAL_CLAUDE_RUNNER_PREFIX = "ghcr.io/fuzeone/fuzeagent/claude-runner-"
+DEFAULT_GHCR_PULL_SECRET = "ghcr-pull-fuzeone"
+LEGACY_GHCR_PULL_SECRET = "ghcr-pull"
+
+
+def normalize_sandbox_image(image: str) -> str:
+    """Normalize legacy izzywdev GHCR runner image references to the FuzeOne org."""
+    if image and image.startswith(LEGACY_CLAUDE_RUNNER_PREFIX):
+        return (
+            CANONICAL_CLAUDE_RUNNER_PREFIX + image[len(LEGACY_CLAUDE_RUNNER_PREFIX) :]
+        )
+    return image
+
+
 class KubernetesSandboxDriver:
     """Manages ephemeral Kubernetes Pods for agent runtime environments."""
+
+    @staticmethod
+    def normalize_sandbox_image(image: str) -> str:
+        return normalize_sandbox_image(image)
 
     def __init__(self, namespace: Optional[str] = None):
         self.namespace = namespace or os.getenv("POD_NAMESPACE", "fuzeagent")
@@ -253,10 +272,12 @@ class KubernetesSandboxDriver:
             except Exception as e:
                 logger.warning(f"⚠️ Failed to create NetworkPolicy {netpol_name}: {e}")
 
+        normalized_image = self.normalize_sandbox_image(image)
+
         # 3. Container command & execution script
         container_spec: Dict[str, Any] = {
             "name": "agent-runner",
-            "image": image,
+            "image": normalized_image,
             "imagePullPolicy": "IfNotPresent",
             "env": k8s_env,
             "resources": {
@@ -292,12 +313,14 @@ class KubernetesSandboxDriver:
             ]
 
         pull_secret_names = list(image_pull_secrets or [])
+        ghcr_secret = os.getenv("GHCR_PULL_SECRET", DEFAULT_GHCR_PULL_SECRET)
+        if ghcr_secret and ghcr_secret not in pull_secret_names:
+            pull_secret_names.append(ghcr_secret)
+        if LEGACY_GHCR_PULL_SECRET not in pull_secret_names:
+            pull_secret_names.append(LEGACY_GHCR_PULL_SECRET)
         default_secret = os.getenv("HARBOR_PULL_SECRET", "harbor-pull-secret")
         if default_secret and default_secret not in pull_secret_names:
             pull_secret_names.append(default_secret)
-        ghcr_secret = os.getenv("GHCR_PULL_SECRET", "ghcr-pull")
-        if ghcr_secret and ghcr_secret not in pull_secret_names:
-            pull_secret_names.append(ghcr_secret)
 
         container_spec["securityContext"] = {
             "allowPrivilegeEscalation": False,
@@ -385,7 +408,7 @@ class KubernetesSandboxDriver:
                     "networkPolicyName": netpol_name,
                     "namespace": self.namespace,
                     "status": "running",
-                    "image": image,
+                    "image": normalized_image,
                     "timeoutSeconds": timeout_seconds,
                     "startedAt": started_at,
                     "mode": "k8s_pod",
@@ -399,7 +422,7 @@ class KubernetesSandboxDriver:
                     "networkPolicyName": netpol_name,
                     "namespace": self.namespace,
                     "status": "running",
-                    "image": image,
+                    "image": normalized_image,
                     "timeoutSeconds": timeout_seconds,
                     "startedAt": started_at,
                     "mode": "simulated_pod",
@@ -416,7 +439,7 @@ class KubernetesSandboxDriver:
             "networkPolicyName": netpol_name,
             "namespace": self.namespace,
             "status": "running",
-            "image": image,
+            "image": normalized_image,
             "timeoutSeconds": timeout_seconds,
             "startedAt": started_at,
             "mode": "simulated_pod",
@@ -546,6 +569,60 @@ class KubernetesSandboxDriver:
             logger.error(f"Failed to query K8s sandbox pods: {e}")
             return []
 
+    async def get_pod_status(self, pod_name: str) -> Dict[str, Any]:
+        """Inspect a sandbox pod's current Kubernetes phase and container termination reason."""
+        if not self.k8s_core_api:
+            return {"podName": pod_name, "phase": "Simulated", "found": True}
+
+        try:
+            loop = asyncio.get_event_loop()
+            pod_obj = await loop.run_in_executor(
+                None,
+                lambda: self.k8s_core_api.read_namespaced_pod(
+                    name=pod_name,
+                    namespace=self.namespace,
+                ),
+            )
+            phase = getattr(getattr(pod_obj, "status", None), "phase", "Unknown")
+            exit_code = None
+            reason = None
+            container_statuses = (
+                getattr(getattr(pod_obj, "status", None), "container_statuses", None)
+                or []
+            )
+            for c_status in container_statuses:
+                state = getattr(c_status, "state", None)
+                terminated = getattr(state, "terminated", None) if state else None
+                waiting = getattr(state, "waiting", None) if state else None
+                if terminated is not None:
+                    exit_code = getattr(terminated, "exit_code", None)
+                    reason = getattr(terminated, "reason", None)
+                elif waiting is not None and not reason:
+                    reason = getattr(waiting, "reason", None)
+            return {
+                "podName": pod_name,
+                "phase": phase,
+                "exitCode": exit_code,
+                "reason": reason,
+                "found": True,
+            }
+        except ApiException as e:
+            if e.status == 404:
+                return {"podName": pod_name, "phase": "NotFound", "found": False}
+            return {
+                "podName": pod_name,
+                "phase": "Unknown",
+                "found": True,
+                "error": str(e),
+            }
+        except Exception as e:
+            return {
+                "podName": pod_name,
+                "phase": "Unknown",
+                "found": True,
+                "error": str(e),
+            }
+
     async def get_sandbox_logs(self, pod_name: str, tail_lines: int = 50) -> str:
         """Fetch logs from sandbox container."""
         if not self.k8s_core_api:
@@ -565,7 +642,8 @@ class KubernetesSandboxDriver:
             )
             return logs
         except Exception as e:
-            return f"Unable to fetch logs for {pod_name}: {e}"
+            logger.debug("Unable to fetch logs for %s (%s)", pod_name, type(e).__name__)
+            return f"Unable to fetch logs for {pod_name}"
 
     async def execute_in_sandbox_pod(
         self,

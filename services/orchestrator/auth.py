@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import Depends, HTTPException, Request, WebSocket, status
@@ -138,9 +139,14 @@ PUBLIC_PATHS: Set[str] = {
     "/redoc",
     "/openapi.json",
     "/api/v1/rum",
+    "/api/integrations/github/oauth/callback",
     "/docs/oauth2-redirect",
     "/favicon.ico",
 }
+
+# Ephemeral K8s coding-runner pods stream progress back using a per-run
+# constant-time HMAC callback token verified inside coding_pipeline_router.
+_CODING_CALLBACK_PATH_RE = re.compile(r"^/api/coding/runs/run-[a-f0-9]+/callback$")
 
 # PyJWT verifies signatures; we additionally require the standard
 # registered claims to be present/valid.
@@ -167,6 +173,8 @@ def _auth_configured() -> bool:
 def is_public_path(path: str) -> bool:
     """Whether ``path`` is on the explicit public allowlist."""
     if path in PUBLIC_PATHS:
+        return True
+    if _CODING_CALLBACK_PATH_RE.match(path):
         return True
     # Allow Swagger UI / static asset subpaths under /docs and /redoc.
     return path.startswith("/docs/") or path.startswith("/redoc/")

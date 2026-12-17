@@ -58,7 +58,7 @@ class TestKubernetesSandboxDriverSimulation:
         assert res["mode"] == "simulated_pod"
         assert res["namespace"] == "test-namespace"
         assert (
-            res["image"] == "ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest"
+            res["image"] == "ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest"
         )
         assert res["timeoutSeconds"] == 900
         assert res["podName"].startswith("agent-sbx-python-dev")
@@ -166,7 +166,7 @@ class TestKubernetesSandboxDriverNative:
         container = pod_body["spec"]["containers"][0]
         assert (
             container["image"]
-            == "ghcr.io/izzywdev/fuzeagent/claude-runner-react-dev:latest"
+            == "ghcr.io/fuzeone/fuzeagent/claude-runner-react-dev:latest"
         )
         assert container["resources"]["limits"]["cpu"] == "4.0"
         assert container["resources"]["limits"]["memory"] == "8Gi"

@@ -25,13 +25,19 @@ RUN --mount=type=secret,id=npm_token \
     echo "repo-digester not yet published, skipping" && \
     rm -f /tmp/.npmrc-gh
 
+# Anthropic Python SDK & HTTP client for autonomous PR runner
+RUN pip3 install --no-cache-dir --break-system-packages anthropic httpx
+
 COPY session-relay.sh /usr/local/bin/session-relay
 COPY session-relay.mjs /usr/local/bin/session-relay.mjs
-RUN chmod +x /usr/local/bin/session-relay /usr/local/bin/session-relay.mjs
+COPY fuze-code-pr-runner.py /usr/local/bin/fuze-code-pr-runner
+RUN chmod +x /usr/local/bin/session-relay /usr/local/bin/session-relay.mjs /usr/local/bin/fuze-code-pr-runner
 RUN useradd -m -u 1001 -s /bin/bash agent
 RUN mkdir -p /workspace && chown -R agent:agent /workspace
 WORKDIR /workspace
 ENV ANTHROPIC_API_KEY=""
+ENV CLAUDE_CODE_OAUTH_TOKEN=""
+ENV GITHUB_TOKEN=""
 ENV WS_RELAY_URL=""
 ENV AGENT_ID=""
 
