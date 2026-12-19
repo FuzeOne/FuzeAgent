@@ -326,4 +326,94 @@ describe('IntegrationsAndCodingStudio', () => {
     });
     expect(launchRunSpy).not.toHaveBeenCalled();
   });
+
+  it('inspects live PR CI checks & file diffs and retries a completed run via modal', async () => {
+    vi.spyOn(studioApi, 'getIntegrationsStatus').mockResolvedValue(CONNECTED_STATUS);
+    vi.spyOn(studioApi, 'listGitHubRepos').mockResolvedValue(SAMPLE_REPOS);
+    vi.spyOn(studioApi, 'listCodingRuns').mockResolvedValue([OPENED_PR_RUN]);
+    const prStatusSpy = vi.spyOn(studioApi, 'getCodingRunPrStatus').mockResolvedValue({
+      run_id: OPENED_PR_RUN.id,
+      repo: 'FuzeOne/FuzeAgent',
+      pr_number: 42,
+      title: OPENED_PR_RUN.title,
+      html_url: 'https://github.com/FuzeOne/FuzeAgent/pull/42',
+      state: 'open',
+      draft: false,
+      merged: false,
+      mergeable: true,
+      mergeable_state: 'clean',
+      head_ref: OPENED_PR_RUN.feature_branch,
+      head_sha: 'a1b2c3d4e5f6',
+      base_ref: 'main',
+      additions: 148,
+      deletions: 4,
+      changed_files: 2,
+      checks_summary: { total: 2, passed: 2, failed: 0, pending: 0 },
+      checks: [
+        {
+          name: 'lint-and-test-frontend',
+          status: 'completed',
+          conclusion: 'success',
+          html_url: 'https://github.com/FuzeOne/FuzeAgent/runs/101',
+        },
+        {
+          name: 'CodeQL',
+          status: 'completed',
+          conclusion: 'success',
+          html_url: 'https://github.com/FuzeOne/FuzeAgent/runs/102',
+        },
+      ],
+      files: [
+        {
+          filename: 'services/ui-react/src/fuzeagent-ui/ShortcutsModal.tsx',
+          status: 'added',
+          additions: 140,
+          deletions: 0,
+          changes: 140,
+          patch: '@@ -0,0 +1,2 @@\n+export const ShortcutsModal = () => null;',
+          patch_truncated: false,
+        },
+      ],
+    });
+
+    const retryRunSpy = vi.spyOn(studioApi, 'retryCodingRun').mockResolvedValue({
+      ...OPENED_PR_RUN,
+      id: 'run-retry-99',
+      feature_branch: 'fuzeagent/shortcuts-retry99',
+      status: 'queued',
+      pr_number: null,
+      pr_url: null,
+      retried_from_run_id: OPENED_PR_RUN.id,
+    });
+
+    render(<IntegrationsAndCodingStudio agents={DEFAULT_STUDIO_AGENTS} />);
+
+    // Open PR & Diff inspector directly from run card
+    const prDiffBtn = await screen.findByRole('button', { name: /PR & Diff/i });
+    fireEvent.click(prDiffBtn);
+
+    await waitFor(() => {
+      expect(prStatusSpy).toHaveBeenCalledWith(OPENED_PR_RUN.id);
+      expect(screen.getByText(/CI & Security Checks \(2\/2 passed\)/i)).toBeInTheDocument();
+      expect(screen.getByText('lint-and-test-frontend')).toBeInTheDocument();
+      expect(screen.getByText('+export const ShortcutsModal = () => null;')).toBeInTheDocument();
+    });
+
+    // Open Retry modal from drawer footer and submit retry
+    fireEvent.click(screen.getByRole('button', { name: /Retry Run/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Retry Autonomous Coding Run')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Launch Retry Run/i }));
+
+    await waitFor(() => {
+      expect(retryRunSpy).toHaveBeenCalledWith(OPENED_PR_RUN.id, {
+        title: OPENED_PR_RUN.title,
+        prompt: OPENED_PR_RUN.prompt,
+        model: OPENED_PR_RUN.model,
+        execution_target: 'k8s-sandbox',
+      });
+    });
+  });
 });

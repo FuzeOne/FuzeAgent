@@ -33,6 +33,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
+import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
@@ -77,8 +78,12 @@ DEFAULT_PYTHON_RUNNER_IMAGE = (
 DEFAULT_REACT_RUNNER_IMAGE = "ghcr.io/fuzeone/fuzeagent/claude-runner-react-dev:latest"
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+REPO_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
+COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{7,64}$")
 BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9._/-]+$")
 SLUG_CLEAN_PATTERN = re.compile(r"[^a-z0-9]+")
+GITHUB_API_BASE = "https://api.github.com"
+MAX_PATCH_PREVIEW_CHARS = 4000
 
 TERMINAL_STATUSES = frozenset({"pr_opened", "failed", "cancelled"})
 MAX_STORED_LOG_LINES = 500
@@ -391,6 +396,19 @@ class CodingRunCreateRequest(BaseModel):
         return cleaned
 
 
+class CodingRunRetryRequest(BaseModel):
+    """Optional overrides when retrying an existing autonomous coding run."""
+
+    title: Optional[str] = Field(default=None, min_length=1, max_length=250)
+    prompt: Optional[str] = Field(default=None, min_length=1, max_length=32000)
+    base_branch: Optional[str] = Field(default=None)
+    model: Optional[str] = Field(default=None)
+    execution_target: Optional[Literal["k8s-sandbox", "orchestrator-worker"]] = Field(
+        default=None
+    )
+    test_command: Optional[str] = Field(default=None)
+
+
 class CodingRunCallbackPayload(BaseModel):
     status: Optional[str] = None
     step: Optional[str] = None
@@ -423,6 +441,169 @@ def _extract_claude_creds(
     if auth_mode in ("oauth_token", "oauth") or secret.startswith("sk-ant-oat"):
         return secret, ""
     return "", secret
+
+
+async def _resolve_github_token(organization_id: str) -> str:
+    """Resolve GitHub token from integrations_store with environment fallback."""
+    github_token = ""
+    if integrations_store is not None:
+        try:
+            gh_record = await integrations_store.get_integration_secret(
+                organization_id, "github"
+            )
+            if isinstance(gh_record, dict):
+                github_token = str(gh_record.get("secret") or "").strip()
+            elif isinstance(gh_record, str):
+                github_token = gh_record.strip()
+        except Exception as exc:
+            logger.warning(
+                "Failed to load GitHub integration secret (%s)", type(exc).__name__
+            )
+    if not github_token:
+        github_token = (
+            os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
+        ).strip()
+    return github_token
+
+
+def _parse_validated_repo(repo: str) -> Tuple[str, str]:
+    cleaned = (repo or "").strip()
+    if not REPO_PATTERN.match(cleaned) or ".." in cleaned:
+        raise HTTPException(status_code=400, detail="Invalid repository identifier.")
+    owner, repo_name = cleaned.split("/", 1)
+    if not REPO_SEGMENT_PATTERN.match(owner) or not REPO_SEGMENT_PATTERN.match(
+        repo_name
+    ):
+        raise HTTPException(status_code=400, detail="Invalid repository identifier.")
+    return owner, repo_name
+
+
+async def _fetch_github_pr_status(
+    repo: str,
+    pr_number: int,
+    github_token: str,
+) -> Dict[str, Any]:
+    """Fetch live GitHub PR metadata, CI check-runs, and changed files."""
+    owner, repo_name = _parse_validated_repo(repo)
+    if pr_number <= 0:
+        raise HTTPException(status_code=400, detail="Invalid pull request number.")
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {github_token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "FuzeAgent-Studio/3.0",
+    }
+
+    async with httpx.AsyncClient(
+        base_url=GITHUB_API_BASE,
+        headers=headers,
+        timeout=15.0,
+    ) as client:
+        pr_resp = await client.get(f"/repos/{owner}/{repo_name}/pulls/{pr_number}")
+        if pr_resp.status_code == 404:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Pull request #{pr_number} not found in {owner}/{repo_name}.",
+            )
+        if pr_resp.status_code >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=f"GitHub API returned HTTP {pr_resp.status_code} fetching PR #{pr_number}.",
+            )
+        pr_data = pr_resp.json()
+
+        head_info = pr_data.get("head") or {}
+        base_info = pr_data.get("base") or {}
+        head_sha = str(head_info.get("sha") or "").strip()
+
+        files_resp = await client.get(
+            f"/repos/{owner}/{repo_name}/pulls/{pr_number}/files",
+            params={"per_page": 30},
+        )
+        files_list: List[Dict[str, Any]] = []
+        if files_resp.status_code == 200 and isinstance(files_resp.json(), list):
+            for item in files_resp.json():
+                patch_raw = item.get("patch")
+                patch_preview: Optional[str] = None
+                patch_truncated = False
+                if isinstance(patch_raw, str):
+                    if len(patch_raw) > MAX_PATCH_PREVIEW_CHARS:
+                        patch_preview = patch_raw[:MAX_PATCH_PREVIEW_CHARS]
+                        patch_truncated = True
+                    else:
+                        patch_preview = patch_raw
+                files_list.append(
+                    {
+                        "filename": str(item.get("filename") or ""),
+                        "status": str(item.get("status") or "modified"),
+                        "additions": int(item.get("additions") or 0),
+                        "deletions": int(item.get("deletions") or 0),
+                        "changes": int(item.get("changes") or 0),
+                        "patch": patch_preview,
+                        "patch_truncated": patch_truncated,
+                    }
+                )
+
+        checks_list: List[Dict[str, Any]] = []
+        if head_sha and COMMIT_SHA_PATTERN.match(head_sha):
+            checks_resp = await client.get(
+                f"/repos/{owner}/{repo_name}/commits/{head_sha}/check-runs",
+                params={"per_page": 50},
+            )
+            if checks_resp.status_code == 200:
+                raw_checks = checks_resp.json().get("check_runs") or []
+                for chk in raw_checks:
+                    checks_list.append(
+                        {
+                            "name": str(chk.get("name") or ""),
+                            "status": str(chk.get("status") or "queued"),
+                            "conclusion": chk.get("conclusion"),
+                            "html_url": chk.get("html_url"),
+                            "started_at": chk.get("started_at"),
+                            "completed_at": chk.get("completed_at"),
+                        }
+                    )
+
+    passed = sum(
+        1 for c in checks_list if c["conclusion"] in ("success", "neutral", "skipped")
+    )
+    failed = sum(
+        1
+        for c in checks_list
+        if c["conclusion"] in ("failure", "timed_out", "cancelled", "action_required")
+    )
+    pending = max(0, len(checks_list) - passed - failed)
+
+    pr_state = (
+        "merged" if pr_data.get("merged") else str(pr_data.get("state") or "open")
+    )
+    return {
+        "repo": f"{owner}/{repo_name}",
+        "pr_number": pr_number,
+        "title": str(pr_data.get("title") or ""),
+        "html_url": str(pr_data.get("html_url") or ""),
+        "state": pr_state,
+        "draft": bool(pr_data.get("draft", False)),
+        "merged": bool(pr_data.get("merged", False)),
+        "mergeable": pr_data.get("mergeable"),
+        "mergeable_state": str(pr_data.get("mergeable_state") or "unknown"),
+        "head_ref": str(head_info.get("ref") or ""),
+        "head_sha": head_sha,
+        "base_ref": str(base_info.get("ref") or ""),
+        "additions": int(pr_data.get("additions") or 0),
+        "deletions": int(pr_data.get("deletions") or 0),
+        "changed_files": int(pr_data.get("changed_files") or len(files_list)),
+        "updated_at": pr_data.get("updated_at"),
+        "checks_summary": {
+            "total": len(checks_list),
+            "passed": passed,
+            "failed": failed,
+            "pending": pending,
+        },
+        "checks": checks_list,
+        "files": files_list,
+    }
 
 
 async def _resolve_coding_credentials(
@@ -930,6 +1111,84 @@ async def cancel_coding_run(run_id: str) -> Dict[str, Any]:
         },
     )
     return _public_run_view(updated or run)
+
+
+@router.post("/runs/{run_id}/retry")
+async def retry_coding_run(
+    run_id: str,
+    overrides: Optional[CodingRunRetryRequest] = None,
+) -> Dict[str, Any]:
+    """Clone and relaunch an existing autonomous coding run on a fresh branch."""
+    existing = await _get_run(run_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Coding run '{run_id}' not found.")
+
+    ov = overrides or CodingRunRetryRequest()
+    retry_req = CodingRunCreateRequest(
+        repo=str(existing.get("repo") or ""),
+        base_branch=ov.base_branch or str(existing.get("base_branch") or "main"),
+        title=ov.title or str(existing.get("title") or "Retry autonomous coding run"),
+        prompt=ov.prompt or str(existing.get("prompt") or ""),
+        agent_id=str(existing.get("agent_id") or "python-dev"),
+        model=ov.model or str(existing.get("model") or DEFAULT_CLAUDE_MODEL),
+        execution_target=ov.execution_target
+        or existing.get("execution_target")
+        or "k8s-sandbox",
+        test_command=(
+            ov.test_command
+            if ov.test_command is not None
+            else existing.get("test_command")
+        ),
+        organization_id=str(existing.get("organization_id") or DEFAULT_ORG_ID),
+    )
+
+    new_run = await create_coding_run(retry_req)
+    new_run_id = str(new_run.get("id") or "")
+    if new_run_id:
+        await _apply_run_update(
+            new_run_id,
+            {
+                "log_line": f"Retried from previous run {run_id}.",
+            },
+        )
+        refreshed = await _get_run(new_run_id)
+        if refreshed is not None:
+            refreshed["retried_from_run_id"] = run_id
+            await _save_run(refreshed)
+            return _public_run_view(refreshed)
+    new_run["retried_from_run_id"] = run_id
+    return new_run
+
+
+@router.get("/runs/{run_id}/pr-status")
+async def get_coding_run_pr_status(run_id: str) -> Dict[str, Any]:
+    """Fetch live GitHub PR state, CI check-runs, and changed files for a coding run."""
+    run = await _get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Coding run '{run_id}' not found.")
+
+    pr_number = run.get("pr_number")
+    if not isinstance(pr_number, int) or pr_number <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Coding run '{run_id}' does not have an opened pull request yet.",
+        )
+
+    org_id = str(run.get("organization_id") or DEFAULT_ORG_ID)
+    github_token = await _resolve_github_token(org_id)
+    if not github_token:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing GitHub credential. Connect GitHub in FuzeAgent Studio -> Integrations.",
+        )
+
+    status_payload = await _fetch_github_pr_status(
+        repo=str(run.get("repo") or ""),
+        pr_number=pr_number,
+        github_token=github_token,
+    )
+    status_payload["run_id"] = run_id
+    return status_payload
 
 
 # ---------------------------------------------------------------------------

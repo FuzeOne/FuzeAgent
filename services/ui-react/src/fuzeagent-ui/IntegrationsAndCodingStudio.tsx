@@ -18,6 +18,7 @@ import {
   Lock,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Search,
   Server,
   ShieldCheck,
@@ -35,6 +36,7 @@ import type {
   GitHubRepoSummary,
   IntegrationProviderStatus,
   IntegrationsStatusResponse,
+  RetryCodingRunPayload,
 } from '../services/studioApi';
 import type { StudioAgent } from './studioTypes';
 import {
@@ -47,6 +49,7 @@ import {
   ToastBanner,
 } from './components';
 import type { StudioStatusValue, ToastTone } from './components';
+import { CodingRunRetryModal, PrStatusAndDiffPanel } from './coding';
 import './studio.css';
 
 export interface IntegrationsAndCodingStudioProps {
@@ -269,8 +272,11 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
 
   // Drawer & modal state
   const [inspectedRunId, setInspectedRunId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'logs' | 'pr'>('logs');
   const [isRefreshingInspectedRun, setIsRefreshingInspectedRun] = useState<boolean>(false);
   const [cancellingRunId, setCancellingRunId] = useState<string | null>(null);
+  const [retryTargetRun, setRetryTargetRun] = useState<CodingRunRecord | null>(null);
+  const [isRetryingRun, setIsRetryingRun] = useState<boolean>(false);
   const [showGuideModal, setShowGuideModal] = useState<boolean>(false);
 
   const launcherRef = useRef<HTMLDivElement | null>(null);
@@ -810,6 +816,30 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
       });
     } finally {
       setIsLaunchingRun(false);
+    }
+  };
+
+  const handleRetryCodingRun = async (runId: string, overrides: RetryCodingRunPayload) => {
+    setIsRetryingRun(true);
+    try {
+      const retriedRun = await studioApi.retryCodingRun(runId, overrides);
+      setRuns((prev) => [retriedRun, ...prev.filter((r) => r.id !== retriedRun.id)]);
+      setRetryTargetRun(null);
+      setInspectedRunId(retriedRun.id);
+      setDrawerTab('logs');
+      showToast({
+        tone: 'success',
+        title: 'Retry coding run launched',
+        message: `${retriedRun.repo} → ${retriedRun.feature_branch || retriedRun.id}`,
+      });
+    } catch (err) {
+      showToast({
+        tone: 'error',
+        title: 'Failed to retry coding run',
+        message: extractErrorMessage(err, 'Check integration credentials and retry.'),
+      });
+    } finally {
+      setIsRetryingRun(false);
     }
   };
 
@@ -2504,11 +2534,37 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
                       <button
                         type="button"
                         className="fa-btn fa-btn-sm"
-                        onClick={() => setInspectedRunId(run.id)}
+                        onClick={() => {
+                          setDrawerTab('logs');
+                          setInspectedRunId(run.id);
+                        }}
                       >
                         <Terminal size={13} />
                         <span>Inspect Live Logs</span>
                       </button>
+                      {run.pr_number && (
+                        <button
+                          type="button"
+                          className="fa-btn fa-btn-ghost fa-btn-sm"
+                          onClick={() => {
+                            setDrawerTab('pr');
+                            setInspectedRunId(run.id);
+                          }}
+                        >
+                          <GitPullRequest size={13} />
+                          <span>PR & Diff</span>
+                        </button>
+                      )}
+                      {!isActive && (
+                        <button
+                          type="button"
+                          className="fa-btn fa-btn-ghost fa-btn-sm"
+                          onClick={() => setRetryTargetRun(run)}
+                        >
+                          <RotateCcw size={12} />
+                          <span>Retry</span>
+                        </button>
+                      )}
                       {isActive && (
                         <button
                           type="button"
@@ -2690,7 +2746,7 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
                   <ExternalLink size={12} />
                 </a>
               )}
-              {ACTIVE_RUN_STATUSES.has(inspectedRun.status) && (
+              {ACTIVE_RUN_STATUSES.has(inspectedRun.status) ? (
                 <button
                   type="button"
                   className="fa-btn fa-btn-sm"
@@ -2700,6 +2756,15 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
                 >
                   <Square size={12} />
                   <span>Cancel Run</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="fa-btn fa-btn-sm"
+                  onClick={() => setRetryTargetRun(inspectedRun)}
+                >
+                  <RotateCcw size={12} />
+                  <span>Retry Run</span>
                 </button>
               )}
               <button
@@ -2715,6 +2780,42 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
       >
         {inspectedRun && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* Drawer View Switcher */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className={
+                  drawerTab === 'logs' ? 'fa-btn fa-btn-primary fa-btn-sm' : 'fa-btn fa-btn-ghost fa-btn-sm'
+                }
+                onClick={() => setDrawerTab('logs')}
+              >
+                <Terminal size={13} />
+                <span>Execution Logs</span>
+              </button>
+              <button
+                type="button"
+                className={
+                  drawerTab === 'pr' ? 'fa-btn fa-btn-primary fa-btn-sm' : 'fa-btn fa-btn-ghost fa-btn-sm'
+                }
+                onClick={() => setDrawerTab('pr')}
+              >
+                <GitPullRequest size={13} />
+                <span>
+                  {inspectedRun.pr_number
+                    ? `PR #${inspectedRun.pr_number} Checks & Diff`
+                    : 'PR Checks & Diff'}
+                </span>
+              </button>
+            </div>
+
+            {drawerTab === 'pr' ? (
+              <PrStatusAndDiffPanel
+                runId={inspectedRun.id}
+                prNumber={inspectedRun.pr_number}
+                prUrl={inspectedRun.pr_url}
+              />
+            ) : (
+              <>
             {/* Metadata Grid */}
             <div
               style={{
@@ -2854,9 +2955,20 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
                   : '[waiting for sandbox stdout stream...]'}
               </pre>
             </div>
+              </>
+            )}
           </div>
         )}
       </SlideOverDrawer>
+
+      {/* Retry Autonomous Coding Run Modal */}
+      <CodingRunRetryModal
+        run={retryTargetRun}
+        modelOptions={CLAUDE_MODEL_OPTIONS}
+        isSubmitting={isRetryingRun}
+        onClose={() => setRetryTargetRun(null)}
+        onConfirm={handleRetryCodingRun}
+      />
 
       {/* Setup Guide Modal */}
       <StudioModal
