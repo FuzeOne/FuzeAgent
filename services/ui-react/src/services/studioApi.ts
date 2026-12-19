@@ -346,6 +346,7 @@ export interface CodingRunRecord {
   diff_stat?: string | null;
   error?: string | null;
   logs: string[];
+  retried_from_run_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -409,6 +410,62 @@ export interface LaunchCodingRunPayload {
   execution_target?: 'k8s-sandbox' | 'orchestrator-worker';
   test_command?: string;
   organization_id?: string;
+}
+
+export interface RetryCodingRunPayload {
+  title?: string;
+  prompt?: string;
+  base_branch?: string;
+  model?: string;
+  execution_target?: 'k8s-sandbox' | 'orchestrator-worker';
+  test_command?: string;
+}
+
+export interface CodingRunPrCheck {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface CodingRunPrFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch?: string | null;
+  patch_truncated?: boolean;
+}
+
+export interface CodingRunPrStatusResponse {
+  run_id: string;
+  repo: string;
+  pr_number: number;
+  title: string;
+  html_url: string;
+  state: 'open' | 'closed' | 'merged' | string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  mergeable_state: string;
+  head_ref: string;
+  head_sha: string;
+  base_ref: string;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  updated_at?: string | null;
+  checks_summary: {
+    total: number;
+    passed: number;
+    failed: number;
+    pending: number;
+  };
+  checks: CodingRunPrCheck[];
+  files: CodingRunPrFile[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,5 +1114,23 @@ export const studioApi = {
       { organization_id: orgId }
     );
     return 'run' in res.data ? res.data.run : res.data;
+  },
+
+  async retryCodingRun(
+    runId: string,
+    payload: RetryCodingRunPayload = {}
+  ): Promise<CodingRunRecord> {
+    const res = await studioHttp.post<CodingRunRecord | { run: CodingRunRecord }>(
+      `/coding/runs/${encodeURIComponent(runId)}/retry`,
+      payload
+    );
+    return 'run' in res.data ? res.data.run : res.data;
+  },
+
+  async getCodingRunPrStatus(runId: string): Promise<CodingRunPrStatusResponse> {
+    const res = await studioHttp.get<CodingRunPrStatusResponse>(
+      `/coding/runs/${encodeURIComponent(runId)}/pr-status`
+    );
+    return res.data;
   },
 };

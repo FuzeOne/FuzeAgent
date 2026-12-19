@@ -457,3 +457,234 @@ class TestKubernetesSandboxDriverNormalization:
         assert "ghcr-pull-fuzeone" in pull_secrets
         assert "ghcr-pull" in pull_secrets
         assert "harbor-pull-secret" in pull_secrets
+
+
+# ---------------------------------------------------------------------------
+# 6. Coding Run Retry & Live PR Status / Diff Tests
+# ---------------------------------------------------------------------------
+
+
+class TestCodingRunRetryAndPrStatus:
+    def test_retry_unknown_run_returns_404(self, client: TestClient):
+        resp = client.post("/api/coding/runs/run-does-not-exist/retry", json={})
+        assert resp.status_code == 404
+
+    def test_retry_clones_run_with_overrides_and_fresh_branch(
+        self, client: TestClient, monkeypatch
+    ):
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_retry_test_token")
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-retry-test")
+
+        fake_worker = AsyncMock(return_value=None)
+        monkeypatch.setattr(
+            coding_pipeline_router, "_execute_in_orchestrator_worker", fake_worker
+        )
+        monkeypatch.setattr(
+            coding_pipeline_router.k8s_sandbox_driver, "k8s_core_api", None
+        )
+
+        orig_resp = client.post(
+            "/api/coding/runs",
+            json={
+                "repo": "FuzeOne/FuzeAgent",
+                "base_branch": "main",
+                "title": "Add PR inspector",
+                "prompt": "Implement PR inspector endpoint",
+                "agent_id": "python-dev",
+                "model": "claude-sonnet-4-20250514",
+                "execution_target": "orchestrator-worker",
+            },
+        )
+        assert orig_resp.status_code == 200
+        orig_run = orig_resp.json()
+
+        retry_resp = client.post(
+            f"/api/coding/runs/{orig_run['id']}/retry",
+            json={
+                "model": "claude-opus-4-20250514",
+                "prompt": "Implement PR inspector endpoint with diff truncation",
+            },
+        )
+        assert retry_resp.status_code == 200
+        retried = retry_resp.json()
+        assert retried["id"] != orig_run["id"]
+        assert retried["branch"] != orig_run["branch"]
+        assert retried["repo"] == "FuzeOne/FuzeAgent"
+        assert retried["model"] == "claude-opus-4-20250514"
+        assert (
+            retried["prompt"] == "Implement PR inspector endpoint with diff truncation"
+        )
+        assert retried["retried_from_run_id"] == orig_run["id"]
+        assert "callback_token" not in retried
+        assert any(orig_run["id"] in line for line in retried["logs"])
+
+    def test_pr_status_errors_when_missing_or_no_pr_yet(
+        self, client: TestClient, monkeypatch
+    ):
+        assert client.get("/api/coding/runs/run-missing/pr-status").status_code == 404
+
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_pr_status_token")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-test")
+        monkeypatch.setattr(
+            coding_pipeline_router,
+            "_execute_in_orchestrator_worker",
+            AsyncMock(return_value=None),
+        )
+        monkeypatch.setattr(
+            coding_pipeline_router.k8s_sandbox_driver, "k8s_core_api", None
+        )
+
+        create_resp = client.post(
+            "/api/coding/runs",
+            json={
+                "repo": "FuzeOne/FuzeAgent",
+                "base_branch": "main",
+                "title": "Pending PR run",
+                "prompt": "Build feature",
+                "execution_target": "orchestrator-worker",
+            },
+        )
+        run_id = create_resp.json()["id"]
+        no_pr_resp = client.get(f"/api/coding/runs/{run_id}/pr-status")
+        assert no_pr_resp.status_code == 400
+        assert "does not have an opened pull request" in no_pr_resp.json()["detail"]
+
+    def test_pr_status_returns_checks_and_files(self, client: TestClient, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_pr_status_live")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-test")
+        monkeypatch.setattr(
+            coding_pipeline_router,
+            "_execute_in_orchestrator_worker",
+            AsyncMock(return_value=None),
+        )
+        monkeypatch.setattr(
+            coding_pipeline_router.k8s_sandbox_driver, "k8s_core_api", None
+        )
+
+        create_resp = client.post(
+            "/api/coding/runs",
+            json={
+                "repo": "FuzeOne/FuzeAgent",
+                "base_branch": "main",
+                "title": "Live PR status test",
+                "prompt": "Build feature",
+                "execution_target": "orchestrator-worker",
+            },
+        )
+        run_id = create_resp.json()["id"]
+        stored = coding_pipeline_router._MEM_CODING_RUNS[run_id]
+        stored["pr_number"] = 2990
+        stored["pr_url"] = "https://github.com/FuzeOne/FuzeAgent/pull/2990"
+        stored["status"] = "pr_opened"
+
+        long_patch = "+" + ("x" * 4500)
+
+        class _FakeResponse:
+            def __init__(self, status_code: int, payload):
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url: str, params=None):
+                if url.endswith("/pulls/2990"):
+                    return _FakeResponse(
+                        200,
+                        {
+                            "title": "Live PR status test",
+                            "html_url": "https://github.com/FuzeOne/FuzeAgent/pull/2990",
+                            "state": "open",
+                            "draft": False,
+                            "merged": False,
+                            "mergeable": True,
+                            "mergeable_state": "clean",
+                            "head": {
+                                "ref": "fuzeagent/live-pr",
+                                "sha": "abcdef1234567",
+                            },
+                            "base": {"ref": "main"},
+                            "additions": 42,
+                            "deletions": 7,
+                            "changed_files": 2,
+                            "updated_at": "2026-12-19T19:00:00Z",
+                        },
+                    )
+                if url.endswith("/pulls/2990/files"):
+                    return _FakeResponse(
+                        200,
+                        [
+                            {
+                                "filename": "services/orchestrator/coding_pipeline_router.py",
+                                "status": "modified",
+                                "additions": 40,
+                                "deletions": 5,
+                                "changes": 45,
+                                "patch": long_patch,
+                            },
+                            {
+                                "filename": "services/ui-react/src/services/studioApi.ts",
+                                "status": "modified",
+                                "additions": 2,
+                                "deletions": 2,
+                                "changes": 4,
+                                "patch": "@@ -1,2 +1,2 @@\n-old\n+new",
+                            },
+                        ],
+                    )
+                if url.endswith("/commits/abcdef1234567/check-runs"):
+                    return _FakeResponse(
+                        200,
+                        {
+                            "check_runs": [
+                                {
+                                    "name": "lint-and-test-backend",
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                    "html_url": "https://github.com/FuzeOne/FuzeAgent/runs/1",
+                                },
+                                {
+                                    "name": "CodeQL",
+                                    "status": "in_progress",
+                                    "conclusion": None,
+                                    "html_url": "https://github.com/FuzeOne/FuzeAgent/runs/2",
+                                },
+                            ]
+                        },
+                    )
+                return _FakeResponse(404, {})
+
+        with patch.object(
+            coding_pipeline_router.httpx, "AsyncClient", _FakeAsyncClient
+        ):
+            resp = client.get(f"/api/coding/runs/{run_id}/pr-status")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["run_id"] == run_id
+        assert body["pr_number"] == 2990
+        assert body["state"] == "open"
+        assert body["mergeable"] is True
+        assert body["checks_summary"] == {
+            "total": 2,
+            "passed": 1,
+            "failed": 0,
+            "pending": 1,
+        }
+        assert len(body["files"]) == 2
+        assert body["files"][0]["patch_truncated"] is True
+        assert (
+            len(body["files"][0]["patch"])
+            == coding_pipeline_router.MAX_PATCH_PREVIEW_CHARS
+        )
+        assert body["files"][1]["patch_truncated"] is False
