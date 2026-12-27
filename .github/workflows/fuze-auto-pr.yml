@@ -1,4 +1,4 @@
-# fuze:managed template=fuze-auto-pr.yml baseline=v1 digest=sha256:1eaa479d9d956f15bc12552778bc2c28a761a05ae8a7bb11e6829114c0af2fdb
+# fuze:managed template=fuze-auto-pr.yml baseline=v3 digest=sha256:dae4980bbd6d28994d14b407e20371e7b362607974a9d0946785088c8fc822cd
 name: Auto-PR from agent branches
 
 # RENAMED from `claude-auto-pr.yml` (and `name:` from "Auto-PR from claude branches") for
@@ -122,7 +122,7 @@ jobs:
       - name: Mint fuze-agent App token (coder identity)
         id: app_token
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.FUZE_AGENT_APP_ID }}
           private-key: ${{ secrets.FUZE_AGENT_APP_PRIVATE_KEY }}
