@@ -420,21 +420,120 @@ class DatabaseManager:
             return [dict(row) for row in rows]
 
     @staticmethod
-    async def update_task_status(task_id: str, status: str, result: dict = None):
+    async def claim_task_execution_start(task_id: str) -> Optional[int]:
+        """Atomically claim a task and advance its durable execution epoch."""
+        async with get_db_connection() as conn:
+            row = await conn.fetchval(
+                """
+                UPDATE tasks
+                SET status = 'pending',
+                    result = $2,
+                    execution_context = COALESCE(execution_context, '{}'::jsonb)
+                        || jsonb_build_object(
+                            'execution_epoch',
+                            COALESCE((execution_context->>'execution_epoch')::bigint, 0) + 1
+                        ),
+                    completed_at = NULL,
+                    updated_at = NOW()
+                WHERE id = $1
+                  AND (
+                    (status IN ('pending', 'assigned') AND
+                     COALESCE(result->>'execution_requested', 'false') <> 'true')
+                    OR
+                    (status = 'failed' AND result->>'recoverable' = 'true')
+                  )
+                RETURNING (execution_context->>'execution_epoch')::bigint
+                """,
+                task_id,
+                {"execution_requested": True},
+            )
+            return int(row) if row is not None else None
+
+    @staticmethod
+    async def mark_task_execution_interrupted(
+        task_id: str, expected_execution_epoch: Optional[int] = None
+    ) -> bool:
+        """Mark a still-active task interrupted without clobbering newer state."""
+        async with get_db_connection() as conn:
+            row = await conn.fetchval(
+                """
+                UPDATE tasks
+                SET status = 'failed',
+                    result = $2,
+                    completed_at = CURRENT_TIMESTAMP,
+                    updated_at = NOW()
+                WHERE id = $1
+                  AND ($3::bigint IS NULL OR
+                       (execution_context->>'execution_epoch')::bigint = $3)
+                  AND (
+                    status IN (
+                      'analyzing', 'setting_up', 'executing',
+                      'waiting_for_human', 'reviewing', 'committing'
+                    )
+                    OR (status = 'pending' AND
+                        result->>'execution_requested' = 'true')
+                  )
+                RETURNING id
+                """,
+                task_id,
+                {
+                    "error": "Execution was interrupted by an orchestrator restart.",
+                    "recoverable": True,
+                    "restart_from_beginning": True,
+                },
+                expected_execution_epoch,
+            )
+            return row is not None
+
+    @staticmethod
+    async def update_task_status(
+        task_id: str,
+        status: str,
+        result: dict = None,
+        updated_by: str = None,
+        preserve_progress_result: bool = False,
+        execution_epoch: Optional[int] = None,
+    ):
         """Update task status and result"""
         async with get_db_connection() as conn:
-            if status == "completed":
-                await conn.execute(
+            if status in {"completed", "failed", "cancelled"}:
+                row = await conn.fetchval(
                     """
                     UPDATE tasks 
-                    SET status = $1, result = $2, completed_at = CURRENT_TIMESTAMP 
-                    WHERE id = $3
+                    SET status = $1,
+                        result = CASE WHEN $4 THEN COALESCE($2, result) ELSE $2 END,
+                        completed_at = CURRENT_TIMESTAMP,
+                        updated_by = COALESCE($3, updated_by), updated_at = NOW()
+                    WHERE id = $5
+                      AND ($6::bigint IS NULL OR
+                           (execution_context->>'execution_epoch')::bigint = $6)
+                    RETURNING id
                     """,
                     status,
                     result,
+                    updated_by,
+                    preserve_progress_result,
                     task_id,
+                    execution_epoch,
                 )
             else:
-                await conn.execute(
-                    "UPDATE tasks SET status = $1 WHERE id = $2", status, task_id
+                row = await conn.fetchval(
+                    """
+                    UPDATE tasks
+                    SET status = $1,
+                        result = CASE WHEN $4 THEN COALESCE($2, result) ELSE NULL END,
+                        completed_at = NULL,
+                        updated_by = COALESCE($3, updated_by), updated_at = NOW()
+                    WHERE id = $5
+                      AND ($6::bigint IS NULL OR
+                           (execution_context->>'execution_epoch')::bigint = $6)
+                    RETURNING id
+                    """,
+                    status,
+                    result,
+                    updated_by,
+                    preserve_progress_result,
+                    task_id,
+                    execution_epoch,
                 )
+            return row is not None
