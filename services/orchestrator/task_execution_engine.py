@@ -12,26 +12,36 @@ Orchestrates the autonomous execution of tasks by agents, managing:
 This is the core component that ties together all autonomous execution components.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from .claude_code_wrapper import ClaudeCodeWrapper
 from .claude_sdk_manager import ClaudeSDKManager, ClaudeSDKSession
-from .context_enhancement_service import ContextEnhancementService
 from .conversation_manager import ConversationManager, InteractionType
 from .database import DatabaseManager, get_db_connection
 from .file_operations_engine import FileOperationsEngine
 from .git_workflow_manager import GitWorkflowManager
-from .sandbox_manager import AgentSandboxManager, Sandbox
-from .task_knowledge_extractor import TaskKnowledgeExtractor
+
+if TYPE_CHECKING:
+    from .context_enhancement_service import ContextEnhancementService
+    from .sandbox_manager import AgentSandboxManager, Sandbox
+    from .task_knowledge_extractor import TaskKnowledgeExtractor
 
 logger = logging.getLogger(__name__)
+
+_SQL_TRY_TASK_EXECUTION_LEASE = (
+    "SELECT pg_try_advisory_lock("
+    "hashtextextended(($1::uuid)::text, 271828183))"
+)
+_TASK_EXECUTION_RECONCILE_SECONDS = 15.0
 
 
 class TaskStatus(str, Enum):
@@ -45,6 +55,10 @@ class TaskStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class StaleExecutionEpochError(RuntimeError):
+    """Raised when an execution has lost ownership of its task row."""
 
 
 class ExecutionStep(str, Enum):
@@ -69,7 +83,7 @@ class TaskIteration:
     completed_at: Optional[datetime]
     input_data: Dict[str, Any]
     output_data: Optional[Dict[str, Any]]
-    success: bool
+    success: Optional[bool]
     error_message: Optional[str]
     human_question: Optional[str] = None
     human_response: Optional[str] = None
@@ -93,10 +107,12 @@ class ExecutionContext:
     completed_at: Optional[datetime]
     result: Optional[Dict[str, Any]]
     error: Optional[str]
+    execution_epoch: Optional[int] = None
     # New components for autonomous execution
     file_operations_engine: Optional[FileOperationsEngine] = None
     claude_sdk_manager: Optional[ClaudeSDKManager] = None
     claude_session_id: Optional[str] = None
+    lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
 
 class TaskExecutionEngine:
@@ -121,6 +137,8 @@ class TaskExecutionEngine:
         self.sandbox_manager = sandbox_manager
         self.conversation_manager = ConversationManager()
         self.active_executions: Dict[str, ExecutionContext] = {}
+        self._starting_tasks: set[str] = set()
+        self._execution_leases: Dict[str, tuple[Any, Any]] = {}
         self.execution_callbacks: Dict[str, List[Callable]] = {}
         self.running = False
         self.worker_tasks: List[asyncio.Task] = []
@@ -141,6 +159,7 @@ class TaskExecutionEngine:
     async def start(self):
         """Start the execution engine"""
         logger.info("Starting TaskExecutionEngine")
+        await self._recover_interrupted_tasks()
         self.running = True
 
         # Start worker tasks
@@ -148,9 +167,53 @@ class TaskExecutionEngine:
             asyncio.create_task(self._execution_worker()),
             asyncio.create_task(self._monitoring_worker()),
             asyncio.create_task(self._cleanup_worker()),
+            asyncio.create_task(self._recovery_worker()),
         ]
 
         logger.info("TaskExecutionEngine started")
+
+    async def _recovery_worker(self):
+        """Retry startup reconciliation when another owner later releases a task."""
+        while self.running:
+            try:
+                await asyncio.sleep(_TASK_EXECUTION_RECONCILE_SECONDS)
+                if self.running:
+                    await self._recover_interrupted_tasks()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.error("Task recovery pass failed: %s", exc)
+
+    async def _recover_interrupted_tasks(self):
+        """Mark persisted in-flight tasks interrupted so they are not left stuck."""
+        async with get_db_connection() as conn:
+            rows = await conn.fetch(
+                "SELECT id, (execution_context->>'execution_epoch')::bigint "
+                "AS execution_epoch FROM tasks WHERE status IN "
+                "('analyzing', 'setting_up', 'executing', 'waiting_for_human', "
+                "'reviewing', 'committing') OR (status = 'pending' "
+                "AND result->>'execution_requested' = 'true')"
+            )
+
+        for row in rows:
+            task_id = str(row["id"])
+            if task_id in self.active_executions or task_id in self._starting_tasks:
+                continue
+            acquired = await self._acquire_task_execution_lease(task_id)
+            if acquired is not True:
+                # A live owner holds the lease, or the lease could not be
+                # checked. Defer instead of overwriting its state.
+                continue
+            try:
+                updated = await DatabaseManager.mark_task_execution_interrupted(
+                    task_id, expected_execution_epoch=row.get("execution_epoch")
+                )
+            finally:
+                await self._release_task_execution_lease(task_id)
+            if updated:
+                logger.warning(
+                    "Task %s was marked interrupted after orchestrator restart", task_id
+                )
 
     async def stop(self):
         """Stop the execution engine"""
@@ -167,11 +230,37 @@ class TaskExecutionEngine:
             logger.error(f"Error stopping worker tasks: {e}")
 
         # Clean up active executions
-        for execution_id in list(self.active_executions.keys()):
+        for execution_id, execution in list(self.active_executions.items()):
             try:
-                await self._cleanup_execution(execution_id)
+                async with execution.lifecycle_lock:
+                    if execution.status not in {
+                        TaskStatus.COMPLETED,
+                        TaskStatus.FAILED,
+                        TaskStatus.CANCELLED,
+                    }:
+                        interrupted_result = {
+                            "error": "Execution was interrupted by an orchestrator shutdown.",
+                            "recoverable": True,
+                            "restart_from_beginning": True,
+                        }
+                        await self._update_task_status(
+                            execution_id,
+                            TaskStatus.FAILED,
+                            result=interrupted_result,
+                        )
+                        execution.status = TaskStatus.FAILED
+                        execution.completed_at = datetime.now()
+                        execution.error = interrupted_result["error"]
             except Exception as e:
-                logger.error(f"Error cleaning up execution {execution_id}: {e}")
+                logger.error(
+                    f"Error marking execution interrupted during shutdown "
+                    f"for {execution_id}: {e}"
+                )
+            finally:
+                try:
+                    await self._cleanup_execution(execution_id)
+                except Exception as e:
+                    logger.error(f"Error cleaning up execution {execution_id}: {e}")
 
         logger.info("TaskExecutionEngine stopped")
 
@@ -182,11 +271,68 @@ class TaskExecutionEngine:
         """
         logger.info(f"Starting task execution: {task_id}")
 
+        if task_id in self.active_executions:
+            execution = self.active_executions[task_id]
+            return {
+                "task_id": task_id,
+                "status": execution.status.value,
+                "execution_started": False,
+                "agent_id": execution.agent_id,
+            }
+        if task_id in self._starting_tasks:
+            return {
+                "task_id": task_id,
+                "status": TaskStatus.PENDING.value,
+                "execution_started": False,
+            }
+
+        self._starting_tasks.add(task_id)
+        lease_acquired = False
+        persist_start_failure = True
         try:
             # Get task data
             task_data = await self._get_task_data(task_id)
             if not task_data:
                 raise ValueError(f"Task {task_id} not found")
+
+            persisted_status = str(task_data.get("status", "")).lower()
+            persisted_result = task_data.get("result")
+            if isinstance(persisted_result, str):
+                try:
+                    persisted_result = json.loads(persisted_result)
+                except json.JSONDecodeError:
+                    persisted_result = None
+
+            recoverable_interruption = (
+                persisted_status == TaskStatus.FAILED.value
+                and isinstance(persisted_result, dict)
+                and persisted_result.get("recoverable") is True
+            )
+            if persisted_status in {
+                TaskStatus.COMPLETED.value,
+                TaskStatus.FAILED.value,
+                TaskStatus.CANCELLED.value,
+            } and not recoverable_interruption:
+                return {
+                    "task_id": task_id,
+                    "status": persisted_status,
+                    "execution_started": False,
+                    "agent_id": task_data.get("assigned_to"),
+                    "result": persisted_result,
+                }
+
+            lease_acquired = await self._acquire_task_execution_lease(task_id) is True
+            if not lease_acquired:
+                logger.info(
+                    "Task %s was not started because its execution lease is unavailable",
+                    task_id,
+                )
+                return {
+                    "task_id": task_id,
+                    "status": persisted_status or TaskStatus.PENDING.value,
+                    "execution_started": False,
+                    "agent_id": task_data.get("assigned_to"),
+                }
 
             # Get agent data
             agent_id = task_data.get("assigned_to")
@@ -215,11 +361,28 @@ class TaskExecutionEngine:
                 error=None,
             )
 
-            # Store execution context
-            self.active_executions[task_id] = execution_context
+            # Claim the persisted row atomically before exposing the context to
+            # the worker. This fences stale reads and duplicate API requests.
+            # If the claim query errors, leave persisted state untouched: it may
+            # have committed despite a lost response and is safe for recovery.
+            persist_start_failure = False
+            execution_epoch = await self._claim_task_execution_start(task_id)
+            if execution_epoch is None:
+                latest_task = await self._get_task_data(task_id)
+                return {
+                    "task_id": task_id,
+                    "status": (
+                        str(latest_task.get("status", "unknown"))
+                        if latest_task
+                        else "not_found"
+                    ),
+                    "execution_started": False,
+                    "agent_id": agent_id,
+                }
 
-            # Update task status in database
-            await self._update_task_status(task_id, TaskStatus.PENDING)
+            # Store execution context only after the durable start marker lands.
+            execution_context.execution_epoch = int(execution_epoch)
+            self.active_executions[task_id] = execution_context
 
             logger.info(f"✅ Task execution started: {task_id}")
             return {
@@ -231,8 +394,15 @@ class TaskExecutionEngine:
 
         except Exception as e:
             logger.error(f"❌ Failed to start task execution {task_id}: {e}")
-            await self._update_task_status(task_id, TaskStatus.FAILED, error=str(e))
+            if persist_start_failure:
+                await self._update_task_status(
+                    task_id, TaskStatus.FAILED, error=str(e)
+                )
             raise
+        finally:
+            self._starting_tasks.discard(task_id)
+            if lease_acquired and task_id not in self.active_executions:
+                await self._release_task_execution_lease(task_id)
 
     async def get_execution_status(self, task_id: str) -> Dict[str, Any]:
         """Get detailed execution status for a task"""
@@ -305,20 +475,28 @@ class TaskExecutionEngine:
         if not execution:
             return False
 
-        execution.status = TaskStatus.CANCELLED
-        execution.completed_at = datetime.now()
-        execution.error = "Task cancelled by user"
+        async with execution.lifecycle_lock:
+            # The task may have completed or been removed while cancellation
+            # waited for its current step to finish.
+            if (
+                self.active_executions.get(task_id) is not execution
+                or execution.status
+                in {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+            ):
+                return False
 
-        # Update database
-        await self._update_task_status(
-            task_id, TaskStatus.CANCELLED, error="Task cancelled by user"
-        )
+            await self._update_task_status(
+                task_id, TaskStatus.CANCELLED, error="Task cancelled by user"
+            )
+            execution.status = TaskStatus.CANCELLED
+            execution.completed_at = datetime.now()
+            execution.error = "Task cancelled by user"
 
-        # Schedule cleanup
-        asyncio.create_task(self._cleanup_execution(task_id))
+            # Cleanup starts only after the worker has left its critical section.
+            asyncio.create_task(self._cleanup_execution(task_id))
 
-        logger.info(f"Task execution cancelled: {task_id}")
-        return True
+            logger.info(f"Task execution cancelled: {task_id}")
+            return True
 
     # Private methods for execution workflow
 
@@ -356,26 +534,31 @@ class TaskExecutionEngine:
         if not execution:
             return
 
-        # Skip if waiting for human or in terminal state
-        if execution.status in [
-            TaskStatus.WAITING_FOR_HUMAN,
-            TaskStatus.COMPLETED,
-            TaskStatus.FAILED,
-            TaskStatus.CANCELLED,
-        ]:
-            return
+        async with execution.lifecycle_lock:
+            if (
+                self.active_executions.get(task_id) is not execution
+                or execution.status
+                in {
+                    TaskStatus.WAITING_FOR_HUMAN,
+                    TaskStatus.COMPLETED,
+                    TaskStatus.FAILED,
+                    TaskStatus.CANCELLED,
+                }
+            ):
+                return
 
-        # Determine next step
-        next_step = self._determine_next_step(execution)
-        if not next_step:
-            return
+            # Determine and execute one step atomically with respect to cancel.
+            next_step = self._determine_next_step(execution)
+            if not next_step:
+                return
 
-        # Execute the step
-        try:
-            await self._execute_step(execution, next_step)
-        except Exception as e:
-            logger.error(f"Error executing step {next_step} for task {task_id}: {e}")
-            await self._handle_execution_error(task_id, str(e))
+            try:
+                await self._execute_step(execution, next_step)
+            except Exception as e:
+                logger.error(
+                    f"Error executing step {next_step} for task {task_id}: {e}"
+                )
+                await self._handle_execution_error(task_id, str(e))
 
     def _determine_next_step(
         self, execution: ExecutionContext
@@ -407,8 +590,11 @@ class TaskExecutionEngine:
             # Check if we need human input
             if last_iteration.human_question:
                 return ExecutionStep.HUMAN_INTERACTION
-            else:
+            elif (last_iteration.output_data or {}).get("development_complete"):
                 return ExecutionStep.REVIEW_CHANGES
+            else:
+                # Poll the same live SDK session until it reports completion.
+                return ExecutionStep.EXECUTE_ITERATION
         elif (
             last_iteration.step == ExecutionStep.HUMAN_INTERACTION
             and last_iteration.human_response
@@ -657,6 +843,11 @@ class TaskExecutionEngine:
         }
 
         try:
+            if not execution.claude_sdk_manager:
+                raise RuntimeError(
+                    "Task execution driver is unavailable; no Claude SDK session can be started"
+                )
+
             # Start Claude SDK session if not already running
             if not execution.claude_session_id and execution.claude_sdk_manager:
                 # Build comprehensive task context
@@ -717,6 +908,13 @@ Work incrementally and ask for clarification if needed.
             )
 
             if session_status:
+                session_state = session_status.get("state")
+                if session_state in {"error", "terminated"}:
+                    raise RuntimeError(
+                        session_status.get("error")
+                        or f"Claude SDK session ended with state '{session_state}'"
+                    )
+
                 current_interaction = session_status.get("current_interaction")
                 if current_interaction:
                     # Claude is waiting for human input
@@ -780,22 +978,15 @@ Approve these changes? (yes/no)"""
 
                 # No interaction needed - continue execution
                 iteration.output_data = {
-                    "claude_session_status": session_status.get("state"),
-                    "session_active": True,
-                    "iteration_completed": True,
+                    "claude_session_status": session_state,
+                    "session_active": session_state != "completed",
+                    "iteration_completed": session_state == "completed",
                     "workspace_path": session_status.get("workspace_path"),
+                    "development_complete": session_state == "completed",
                 }
-
-                # Check if session completed
-                if session_status.get("state") in ["completed", "terminated"]:
-                    iteration.output_data["development_complete"] = True
 
             else:
-                # No session - this shouldn't happen but handle gracefully
-                iteration.output_data = {
-                    "error": "No Claude SDK session available",
-                    "development_complete": False,
-                }
+                raise RuntimeError("Claude SDK session status is unavailable")
 
         except Exception as e:
             logger.error(f"Error in Claude SDK iteration: {e}")
@@ -820,13 +1011,15 @@ Approve these changes? (yes/no)"""
         # 4. Validate against requirements
 
         iteration.output_data = {
-            "review_passed": True,
+            "review_status": "not_run",
             "issues_found": [],
-            "tests_passed": True,
-            "code_quality_score": 85,
+            "tests_status": "not_run",
         }
 
-        logger.info(f"Code review complete for {execution.task_id}")
+        logger.info(
+            "Review checks skipped for %s: no review runner is configured",
+            execution.task_id,
+        )
 
     async def _step_commit_changes(
         self, execution: ExecutionContext, iteration: TaskIteration
@@ -868,20 +1061,22 @@ Approve these changes? (yes/no)"""
         self, execution: ExecutionContext, iteration: TaskIteration
     ):
         """Finalize the task execution"""
-        execution.status = TaskStatus.COMPLETED
-        execution.completed_at = datetime.now()
-
         # Create pull request if Git is configured
         pr_url = None
         if execution.git_manager:
-            try:
-                pr = await execution.git_manager.create_pull_request(
-                    title=f"🤖 {execution.task_data.get('title', 'Task completion')}",
-                    description=f"Autonomous completion of task: {execution.task_data.get('description', '')}",
+            pr = await execution.git_manager.create_pull_request(
+                title=f"🤖 {execution.task_data.get('title', 'Task completion')}",
+                description=f"Autonomous completion of task: {execution.task_data.get('description', '')}",
+            )
+            if not pr or not pr.url:
+                raise RuntimeError(
+                    "Pull request creation failed or an existing pull request "
+                    "could not be confirmed"
                 )
-                pr_url = pr.url if pr else None
-            except Exception as e:
-                logger.error(f"Failed to create PR for {execution.task_id}: {e}")
+            pr_url = pr.url
+
+        execution.status = TaskStatus.COMPLETED
+        execution.completed_at = datetime.now()
 
         # Prepare final result
         execution.result = {
@@ -947,9 +1142,13 @@ Approve these changes? (yes/no)"""
         asyncio.create_task(self._cleanup_execution(execution.task_id))
 
     def _is_task_complete(self, execution: ExecutionContext) -> bool:
-        """Check if the task is complete"""
-        # Simple completion check - in full implementation this would be more sophisticated
-        return execution.current_iteration >= 3
+        """Return true only after the execution driver reports completion."""
+        return any(
+            iteration.step == ExecutionStep.EXECUTE_ITERATION
+            and iteration.success
+            and (iteration.output_data or {}).get("development_complete") is True
+            for iteration in execution.iterations
+        )
 
     async def _handle_execution_error(self, task_id: str, error_message: str):
         """Handle execution error"""
@@ -969,37 +1168,44 @@ Approve these changes? (yes/no)"""
     async def _cleanup_execution(self, task_id: str):
         """Clean up execution resources"""
         execution = self.active_executions.pop(task_id, None)
-        if not execution:
-            return
+        try:
+            if not execution:
+                return
 
-        # Cleanup Claude SDK session
-        if execution.claude_sdk_manager and execution.claude_session_id:
-            try:
-                await execution.claude_sdk_manager.terminate_session(
-                    execution.claude_session_id
-                )
-            except Exception as e:
-                logger.error(f"Error terminating Claude SDK session for {task_id}: {e}")
+            # Cleanup Claude SDK session
+            if execution.claude_sdk_manager and execution.claude_session_id:
+                try:
+                    await execution.claude_sdk_manager.terminate_session(
+                        execution.claude_session_id
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"Error terminating Claude SDK session for {task_id}: {e}"
+                    )
 
-        # Remove engines from tracking
-        self.file_operations_engines.pop(task_id, None)
-        self.claude_sdk_managers.pop(task_id, None)
+            # Remove engines from tracking
+            self.file_operations_engines.pop(task_id, None)
+            self.claude_sdk_managers.pop(task_id, None)
 
-        # Cleanup sandbox
-        if execution.sandbox:
-            try:
-                await self.sandbox_manager.destroy_sandbox(execution.sandbox.sandbox_id)
-            except Exception as e:
-                logger.error(f"Error destroying sandbox for {task_id}: {e}")
+            # Cleanup sandbox
+            if execution.sandbox:
+                try:
+                    await self.sandbox_manager.destroy_sandbox(
+                        execution.sandbox.sandbox_id
+                    )
+                except Exception as e:
+                    logger.error(f"Error destroying sandbox for {task_id}: {e}")
 
-        # Cleanup Git workspace (optional - might want to keep for review)
-        if execution.git_manager and execution.status != TaskStatus.COMPLETED:
-            try:
-                await execution.git_manager.cleanup_workspace()
-            except Exception as e:
-                logger.error(f"Error cleaning up Git workspace for {task_id}: {e}")
+            # Cleanup Git workspace (optional - might want to keep for review)
+            if execution.git_manager and execution.status != TaskStatus.COMPLETED:
+                try:
+                    await execution.git_manager.cleanup_workspace()
+                except Exception as e:
+                    logger.error(f"Error cleaning up Git workspace for {task_id}: {e}")
 
-        logger.info(f"Execution cleanup complete: {task_id}")
+            logger.info(f"Execution cleanup complete: {task_id}")
+        finally:
+            await self._release_task_execution_lease(task_id)
 
     async def _monitoring_worker(self):
         """Monitor execution health and timeouts"""
@@ -1080,6 +1286,68 @@ Approve these changes? (yes/no)"""
 
     # Database operations
 
+    async def _claim_task_execution_start(self, task_id: str) -> Optional[int]:
+        return await DatabaseManager.claim_task_execution_start(task_id)
+
+    async def _acquire_task_execution_lease(self, task_id: str) -> Optional[bool]:
+        """Acquire a session lease so only one orchestrator owns a task."""
+        if task_id in self._execution_leases:
+            return True
+
+        context = get_db_connection()
+        try:
+            conn = await context.__aenter__()
+            acquired = await conn.fetchval(_SQL_TRY_TASK_EXECUTION_LEASE, task_id)
+        except asyncio.CancelledError as exc:
+            try:
+                await asyncio.shield(
+                    context.__aexit__(type(exc), exc, exc.__traceback__)
+                )
+            except BaseException:
+                pass
+            raise
+        except Exception as exc:
+            try:
+                await asyncio.shield(
+                    context.__aexit__(type(exc), exc, exc.__traceback__)
+                )
+            except Exception:
+                pass
+            logger.warning(
+                "Could not verify execution ownership for task %s (%s)",
+                task_id,
+                type(exc).__name__,
+            )
+            return None
+
+        if not acquired:
+            try:
+                await asyncio.shield(context.__aexit__(None, None, None))
+            except Exception as exc:
+                logger.debug(
+                    "Unowned task lease connection close warning for %s (%s)",
+                    task_id,
+                    type(exc).__name__,
+                )
+            return False
+
+        self._execution_leases[task_id] = (context, conn)
+        return True
+
+    async def _release_task_execution_lease(self, task_id: str) -> None:
+        lease = self._execution_leases.pop(task_id, None)
+        if lease is None:
+            return
+        context, _conn = lease
+        try:
+            await asyncio.shield(context.__aexit__(None, None, None))
+        except Exception as exc:
+            logger.debug(
+                "Task execution lease close warning for %s (%s)",
+                task_id,
+                type(exc).__name__,
+            )
+
     async def _get_task_data(self, task_id: str) -> Optional[Dict[str, Any]]:
         """Get task data from database"""
         async with get_db_connection() as conn:
@@ -1096,26 +1364,52 @@ Approve these changes? (yes/no)"""
         status: TaskStatus,
         result: Optional[Dict[str, Any]] = None,
         error: Optional[str] = None,
+        preserve_progress_result: bool = False,
     ):
         """Update task status in database"""
-        await DatabaseManager.update_task_status(
-            task_id=task_id, status=status.value, result=result
+        execution = self.active_executions.get(task_id)
+        updated = await DatabaseManager.update_task_status(
+            task_id=task_id,
+            status=status.value,
+            result=result if error is None else {"error": error},
+            preserve_progress_result=preserve_progress_result,
+            execution_epoch=(execution.execution_epoch if execution else None),
         )
+        if not updated:
+            raise StaleExecutionEpochError(
+                f"Task {task_id} execution no longer owns its persisted epoch"
+            )
 
     async def _store_task_iteration(self, task_id: str, iteration: TaskIteration):
         """Store task iteration in database"""
+        execution = self.active_executions.get(task_id)
+        if execution is None or execution.execution_epoch is None:
+            raise StaleExecutionEpochError(
+                f"Task {task_id} has no active persisted execution epoch"
+            )
         async with get_db_connection() as conn:
-            await conn.execute(
+            persisted_number = await conn.fetchval(
                 """
+                WITH current_owner AS (
+                    SELECT id FROM tasks
+                    WHERE id = $2
+                      AND (execution_context->>'execution_epoch')::bigint = $12
+                ), next_number AS (
+                    SELECT COALESCE(MAX(iteration_number), 0) + 1 AS value
+                    FROM task_iterations WHERE task_id = $2
+                )
                 INSERT INTO task_iterations (
                     id, task_id, iteration_number, step, started_at, completed_at,
-                    input_data, output_data, success, error_message, 
+                    input_data, output_data, success, error_message,
                     human_question, human_response
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-            """,
+                )
+                SELECT $1, $2, next_number.value, $3, $4, $5, $6, $7, $8,
+                       $9, $10, $11
+                FROM current_owner CROSS JOIN next_number
+                RETURNING iteration_number
+                """,
                 str(uuid.uuid4()),
                 task_id,
-                iteration.iteration_number,
                 iteration.step.value,
                 iteration.started_at,
                 iteration.completed_at,
@@ -1125,7 +1419,13 @@ Approve these changes? (yes/no)"""
                 iteration.error_message,
                 iteration.human_question,
                 iteration.human_response,
+                execution.execution_epoch,
             )
+            if persisted_number is None:
+                raise StaleExecutionEpochError(
+                    f"Task {task_id} execution epoch {execution.execution_epoch} is stale"
+                )
+            iteration.iteration_number = int(persisted_number)
 
     async def _get_task_iterations_from_db(self, task_id: str) -> List[TaskIteration]:
         """Get task iterations from database"""
@@ -1232,9 +1532,20 @@ Approve these changes? (yes/no)"""
         """Enhanced human response handler that integrates with Claude SDK"""
 
         execution = self.active_executions.get(task_id)
-        if not execution or execution.status != TaskStatus.WAITING_FOR_HUMAN:
+        if not execution:
             return False
 
+        async with execution.lifecycle_lock:
+            if (
+                self.active_executions.get(task_id) is not execution
+                or execution.status != TaskStatus.WAITING_FOR_HUMAN
+            ):
+                return False
+            return await self._process_human_response(execution, task_id, response)
+
+    async def _process_human_response(
+        self, execution: ExecutionContext, task_id: str, response: str
+    ) -> bool:
         # Find the current iteration waiting for human response
         current_iteration = None
         for iteration in reversed(execution.iterations):
