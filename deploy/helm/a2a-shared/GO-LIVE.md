@@ -83,7 +83,7 @@ exactly. **Exactly these 4 SealedSecrets are required for the FuzeAgent-first ro
 | SealedSecret `name` | key | Purpose | Required? |
 |---|---|---|---|
 | `a2a-provider-anthropic` | `api-key` | Anthropic API key the server's provider uses (also exported as `ANTHROPIC_API_KEY` for session provisioning) | **Yes** |
-| `ghcr-pull` | `.dockerconfigjson` | Pull the private `fuze-a2a` image from GHCR (`kubernetes.io/dockerconfigjson` type) | **Yes** |
+| `ghcr-pull-fuzeone` | `.dockerconfigjson` | Pull the private `fuze-a2a` image from GHCR (`kubernetes.io/dockerconfigjson` type) — externally provisioned in the `fuzeagent` ns (not sealed by this chart) | **Yes** |
 | `a2a-mtls-ca` | `ca.crt` | In-cluster mTLS CA (defence-in-depth) — `a2a.auth.mtls.enabled: true` | **Yes (Option B)** |
 | `a2a-card-signing` | `jws.key` | JWS key to sign Agent Cards — `a2a.cardSigning` kept | **Yes (Option B)** |
 

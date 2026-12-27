@@ -47,7 +47,7 @@ a2a:
       external: true
 deploy:
   imagePullSecrets:
-    - name: ghcr-pull
+    - name: ghcr-pull-fuzeone
   # Exercise the optional secret/state wiring in render.
   providerApiKeySecretRef: { name: a2a-provider-anthropic, key: api-key }
   stateConfigMap: a2a-state
