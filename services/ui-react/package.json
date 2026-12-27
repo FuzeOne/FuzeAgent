@@ -34,7 +34,7 @@
     "@tailwindcss/typography": "^0.5.16",
     "@types/mdx": "^2.0.13",
     "@xyflow/react": "^12.0.0",
-    "axios": "^1.11.0",
+    "axios": "^1.22.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.1",
     "dockview": "^8.4.0",
@@ -71,7 +71,7 @@
     "postcss": "^8.5.6",
     "typescript": "~5.8.3",
     "typescript-eslint": "^8.35.1",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^5.0.5"
   },
   "engines": {
@@ -80,8 +80,11 @@
   },
   "overrides": {
     "@tailwindcss/typography": {
-      "postcss-selector-parser": "7.1.6"
+      "postcss-selector-parser": "^7.1.8"
     },
-    "follow-redirects": "^1.16.1"
+    "follow-redirects": "^1.16.1",
+    "jsdom": {
+      "parse5": "^8.1.1"
+    }
   }
 }
