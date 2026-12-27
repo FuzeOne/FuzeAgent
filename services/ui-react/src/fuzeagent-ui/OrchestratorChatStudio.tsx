@@ -50,6 +50,14 @@ function secureRandomHex(bytes = 4): string {
   return Date.now().toString(16);
 }
 
+function chatFailureMessage(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'response' in error) {
+    const response = (error as { response?: { data?: { detail?: unknown } } }).response;
+    if (typeof response?.data?.detail === 'string') return response.data.detail;
+  }
+  return 'No response was generated. Check the provider and connection, then retry.';
+}
+
 export interface OrchestratorChatStudioProps {
   agents: StudioAgent[];
   humans: HumanCounterpart[];
@@ -77,7 +85,7 @@ interface ToolExecution {
 interface BrainCitation {
   brainId: string;
   tierLabel: string;
-  score: number;
+  score?: number;
   snippet?: string;
 }
 
@@ -107,27 +115,12 @@ interface ChatMessage {
 
 const ORCHESTRATOR_THREAD_ID = 'orchestrator';
 
-function formatNowTime(): string {
-  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function isShowcaseSeedMessage(id: string): boolean {
+  return id === 'orch_welcome_1' || id.startsWith('init_');
 }
 
-function getLosAngelesTimeString(): string {
-  const now = new Date();
-  const timeStr = now.toLocaleTimeString('en-US', {
-    timeZone: 'America/Los_Angeles',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    timeZoneName: 'short',
-  });
-  const dateStr = now.toLocaleDateString('en-US', {
-    timeZone: 'America/Los_Angeles',
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-  return `${timeStr} (${dateStr})`;
+function formatNowTime(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 function extractMentionedAgentIds(text: string, agents: StudioAgent[]): string[] {
@@ -185,7 +178,7 @@ function normalizeServerChatMessage(
           durationMs:
             typeof ext.thought?.durationMs === 'number'
               ? ext.thought.durationMs
-              : 120,
+              : 0,
           steps: thoughtSteps,
         }
       : undefined;
@@ -204,7 +197,7 @@ function normalizeServerChatMessage(
           return {
             brainId,
             tierLabel: c.tierLabel || describeBrainId(brainId).label,
-            score: typeof c.score === 'number' ? c.score : 0.9,
+            score: typeof c.score === 'number' ? c.score : undefined,
             snippet: c.snippet,
           };
         })
@@ -216,12 +209,12 @@ function normalizeServerChatMessage(
           id: tc.id || `srv_tc_${ext.id || Date.now()}_${idx}`,
           toolName: tc.toolName || 'sandbox_tool',
           command: tc.command || tc.toolName || 'exec',
-          durationMs: typeof tc.durationMs === 'number' ? tc.durationMs : 120,
+          durationMs: typeof tc.durationMs === 'number' ? tc.durationMs : 0,
           status:
-            tc.status === 'running' || tc.status === 'error'
+            tc.status === 'success' || tc.status === 'running' || tc.status === 'error'
               ? tc.status
-              : 'success',
-          output: tc.output || '',
+              : 'error',
+          output: tc.output || 'The server did not report an execution result.',
         }))
       : undefined;
 
@@ -238,15 +231,10 @@ function normalizeServerChatMessage(
             roleTitle: del.roleTitle || matchedAgent?.roleTitle || 'AI Specialist',
             task: del.task || '',
             status:
-              del.status === 'completed' || del.status === 'queued'
+              del.status === 'completed' || del.status === 'running' || del.status === 'queued'
                 ? del.status
-                : 'running',
-            progress:
-              typeof del.progress === 'number'
-                ? del.progress
-                : del.status === 'completed'
-                  ? 100
-                  : 25,
+                : 'queued',
+            progress: typeof del.progress === 'number' ? del.progress : 0,
           };
         })
       : undefined;
@@ -344,177 +332,6 @@ function describeBrainId(brainId: string): { tier: string; label: string; tone: 
   return { tier: 'Tier 4', label: `Tier 4 Persona · ${persona}`, tone: 'warning' };
 }
 
-function buildInitialThreads(agents: StudioAgent[]): Record<string, ChatMessage[]> {
-  const threads: Record<string, ChatMessage[]> = {
-    [ORCHESTRATOR_THREAD_ID]: [
-      {
-        id: 'orch_welcome_1',
-        threadId: ORCHESTRATOR_THREAD_ID,
-        role: 'orchestrator',
-        senderName: 'FuzeAgent Orchestrator',
-        timestamp: '09:14 AM',
-        content:
-          'Command Bus initialized across 4-tier pgvector + Neo4j GraphRAG memory and active Kubernetes sandboxes. Mention specialists (`@john`, `@sarah`, `@alex`, `@elena`) or issue a cross-functional goal to decompose and execute in parallel.',
-        thought: {
-          summary: 'Synchronized fleet topology, 4-tier brains, and human escalation policies',
-          durationMs: 184,
-          steps: [
-            'Queried Neo4j OrgGraph: 4 active AI specialists mapped to 5 human counterparts',
-            'Verified pgvector HNSW indexes across Tier 1 Org Global and Tier 3 Team Platform (p95 14ms)',
-            'Confirmed WebSocket relay channel ws/multi-agent ready for bidirectional streaming',
-          ],
-        },
-        citations: [
-          { brainId: 'brain_org_global', tierLabel: 'Tier 1 Org Global', score: 0.96 },
-          { brainId: 'brain_team_platform', tierLabel: 'Tier 3 Team Platform', score: 0.93 },
-        ],
-        delegations: [
-          {
-            agentId: agents[0]?.id || 'python-dev',
-            mention: '@john',
-            agentName: agents[0]?.humanName || 'John',
-            roleTitle: agents[0]?.roleTitle || 'Senior Backend Engineer',
-            task: 'Optimize 4-tier pgvector RRF fusion query & connection pool telemetry',
-            status: 'completed',
-            progress: 100,
-          },
-          {
-            agentId: agents[1]?.id || 'react-dev',
-            mention: '@sarah',
-            agentName: agents[1]?.humanName || 'Sarah',
-            roleTitle: agents[1]?.roleTitle || 'Frontend Architect',
-            task: 'Align FuzeAgent Studio 3.0 chat panes with FuzeFront dark/light CSS tokens',
-            status: 'completed',
-            progress: 100,
-          },
-        ],
-      },
-    ],
-  };
-
-  for (const agent of agents) {
-    if (agent.id === 'python-dev') {
-      threads[agent.id] = [
-        {
-          id: 'init_python_1',
-          threadId: agent.id,
-          role: 'assistant',
-          senderName: `${agent.humanName} · ${agent.roleTitle}`,
-          timestamp: '09:16 AM',
-          content:
-            'Hey! John here in `claude-runner-python-dev`. I just benchmarked the 4-tier pgvector RRF query path and verified our FuzeKeys zero-exposure secret bridge. Ready for FastAPI endpoints, asyncpg tuning, or live pytest verification.',
-          thought: {
-            summary: 'Consulted Backend & Platform brains for asyncpg HNSW latency targets',
-            durationMs: 142,
-            steps: [
-              'pgvector cosine top-k (k=8) on brain_team_platform -> retrieved RRF_K=60 tuning guide',
-              'Neo4j 2-hop traversal linked FastAPI pool limits to FuzeKeys secret rotation middleware',
-            ],
-          },
-          toolCalls: [
-            {
-              id: 'tc_init_py',
-              toolName: 'pytest_runner',
-              command: 'pytest -q tests/test_fuzekeys_bridge.py tests/test_rag_rrf.py',
-              durationMs: 418,
-              status: 'success',
-              output:
-                'tests/test_fuzekeys_bridge.py ....                               [ 50%]\ntests/test_rag_rrf.py ....                                       [100%]\n8 passed in 0.42s — p95 RRF latency 11.4ms',
-            },
-          ],
-          citations: [
-            { brainId: 'brain_team_platform', tierLabel: 'Tier 3 Team Platform', score: 0.95 },
-            { brainId: 'brain_cross_backend', tierLabel: 'Tier 2 Cross · Backend', score: 0.91 },
-          ],
-        },
-      ];
-    } else if (agent.id === 'react-dev') {
-      threads[agent.id] = [
-        {
-          id: 'init_react_1',
-          threadId: agent.id,
-          role: 'assistant',
-          senderName: `${agent.humanName} · ${agent.roleTitle}`,
-          timestamp: '09:18 AM',
-          content:
-            'Sarah online in the Frontend Experience Guild sandbox. All Module Federation bundles are verified against `--fa-*` and FuzeFront design system variables in both dark and light themes. Want me to inspect a layout or build a new Studio surface?',
-          thought: {
-            summary: 'Checked FuzeFront MFE design tokens and theme parity contract',
-            durationMs: 118,
-            steps: [
-              'pgvector retrieval on brain_cross_frontend -> verified CSS custom property fallback hierarchy',
-              'Confirmed Vite MFE remoteEntry exports match host shell React 19 peer contract',
-            ],
-          },
-          citations: [
-            { brainId: 'brain_cross_frontend', tierLabel: 'Tier 2 Cross · Frontend', score: 0.94 },
-            { brainId: 'brain_org_global', tierLabel: 'Tier 1 Org Global', score: 0.89 },
-          ],
-        },
-      ];
-    } else if (agent.id === 'devops-agent') {
-      threads[agent.id] = [
-        {
-          id: 'init_devops_1',
-          threadId: agent.id,
-          role: 'assistant',
-          senderName: `${agent.humanName} · ${agent.roleTitle}`,
-          timestamp: '09:20 AM',
-          content:
-            'Alex standing by on Cloud & SRE Operations. Kubernetes sandboxes in `fuzeagent` namespace are healthy, Harbor Kaniko builds are green, and rootless NetworkPolicies are enforced. Destructive cluster changes automatically route to Nadia Patel for sign-off.',
-          toolCalls: [
-            {
-              id: 'tc_init_ops',
-              toolName: 'k8s_kubectl',
-              command: 'kubectl get pods -n fuzeagent -o wide',
-              durationMs: 265,
-              status: 'success',
-              output:
-                'NAME                                  READY   STATUS    RESTARTS   AGE\norchestrator-api-7c9f8b6d4-xk92m      1/1     Running   0          4d\nsandbox-python-dev-5f6c98b7f-r4j2p    1/1     Running   0          24m\nsandbox-react-dev-6b8d77f99-m8q1n     1/1     Running   0          34m',
-            },
-          ],
-          citations: [
-            { brainId: 'brain_cross_devops', tierLabel: 'Tier 2 Cross · Devops', score: 0.96 },
-          ],
-        },
-      ];
-    } else if (agent.id === 'qa-agent') {
-      threads[agent.id] = [
-        {
-          id: 'init_qa_1',
-          threadId: agent.id,
-          role: 'assistant',
-          senderName: `${agent.humanName} · ${agent.roleTitle}`,
-          timestamp: '09:22 AM',
-          content:
-            'Elena ready in Quality & Verification. Playwright Chromium harness is warm and contract schemas are synced. Ask me to audit accessibility, test streaming chat flows, or validate API payloads.',
-          citations: [
-            { brainId: 'brain_cross_qa', tierLabel: 'Tier 2 Cross · Qa', score: 0.92 },
-          ],
-        },
-      ];
-    } else {
-      threads[agent.id] = [
-        {
-          id: `init_${agent.id}`,
-          threadId: agent.id,
-          role: 'assistant',
-          senderName: `${agent.humanName} · ${agent.roleTitle}`,
-          timestamp: '09:25 AM',
-          content: `Hello! I'm ${agent.humanName} (${agent.roleTitle}) connected to the FuzeAgent Command Bus in ${agent.squadName}. How can I assist you?`,
-          citations: agent.mountedBrainIds.slice(0, 2).map((bid, idx) => ({
-            brainId: bid,
-            tierLabel: describeBrainId(bid).label,
-            score: Number((0.95 - idx * 0.04).toFixed(2)),
-          })),
-        },
-      ];
-    }
-  }
-
-  return threads;
-}
-
 function getQuickPromptsForThread(threadId: string, agent?: StudioAgent): Array<{ label: string; prompt: string }> {
   if (threadId === ORCHESTRATOR_THREAD_ID || !agent) {
     return [
@@ -561,222 +378,6 @@ function getQuickPromptsForThread(threadId: string, agent?: StudioAgent): Array<
   }
 }
 
-function synthesizeLocalResponse(
-  threadId: string,
-  userText: string,
-  agents: StudioAgent[],
-  activeAgent?: StudioAgent
-): {
-  content: string;
-  thought: ThoughtTrace;
-  toolCalls?: ToolExecution[];
-  citations: BrainCitation[];
-  delegations?: DelegationSubtask[];
-  mirroredUpdates?: Array<{ agentId: string; message: ChatMessage }>;
-} {
-  const lower = userText.toLowerCase();
-  const isTimeQuery =
-    lower.includes('time in') ||
-    lower.includes('time now') ||
-    lower.includes('los angeles') ||
-    lower.includes('la time');
-
-  if (isTimeQuery) {
-    const laTime = getLosAngelesTimeString();
-    return {
-      content: `The current time in **Los Angeles, California** is **${laTime}**.\n\nVerified directly against system IANA timezone database (\`America/Los_Angeles\`).`,
-      thought: {
-        summary: 'Resolved IANA timezone America/Los_Angeles via local runtime clock',
-        durationMs: 64,
-        steps: [
-          'Detected real-time locale/timezone query for Los Angeles (America/Los_Angeles)',
-          'Evaluated Intl.DateTimeFormat with DST-aware Pacific offset',
-        ],
-      },
-      toolCalls: [
-        {
-          id: `tc_time_${Date.now()}`,
-          toolName: 'bash_sandbox',
-          command: 'TZ="America/Los_Angeles" date "+%Y-%m-%d %I:%M:%S %p %Z"',
-          durationMs: 28,
-          status: 'success',
-          output: laTime,
-        },
-      ],
-      citations: [{ brainId: 'brain_org_global', tierLabel: 'Tier 1 Org Global', score: 0.88 }],
-    };
-  }
-
-  if (threadId === ORCHESTRATOR_THREAD_ID) {
-    // Identify mentioned or relevant agents
-    const mentionedAgents = agents.filter((a) => {
-      const handle = getMentionHandle(a);
-      return (
-        lower.includes(handle) ||
-        lower.includes(a.humanName.toLowerCase()) ||
-        lower.includes(a.id.toLowerCase())
-      );
-    });
-
-    const isAudit = lower.includes('audit') || lower.includes('pod') || lower.includes('security') || lower.includes('cluster');
-    const isBrainQuery = lower.includes('brain') || lower.includes('token') || lower.includes('mfe') || lower.includes('/brain');
-
-    let targetAgents = mentionedAgents;
-    if (targetAgents.length === 0) {
-      if (isAudit) {
-        targetAgents = agents.filter((a) => a.functionalDomain === 'devops' || a.functionalDomain === 'qa');
-      } else if (isBrainQuery) {
-        targetAgents = agents.filter((a) => a.functionalDomain === 'frontend' || a.functionalDomain === 'backend');
-      } else {
-        targetAgents = agents.slice(0, 3);
-      }
-    }
-    if (targetAgents.length === 0 && agents.length > 0) {
-      targetAgents = [agents[0]];
-    }
-
-    const delegations: DelegationSubtask[] = targetAgents.map((ag, idx) => {
-      let taskDesc = `Execute scoped workstream for: "${userText.slice(0, 62)}${userText.length > 62 ? '...' : ''}"`;
-      if (ag.functionalDomain === 'backend') {
-        taskDesc = 'Draft typed FastAPI contract, asyncpg query plan & pytest coverage';
-      } else if (ag.functionalDomain === 'frontend') {
-        taskDesc = 'Implement React 19 UI surface with FuzeFront dark/light CSS tokens';
-      } else if (ag.functionalDomain === 'devops') {
-        taskDesc = 'Audit Kubernetes pods, rootless NetworkPolicies & Harbor digest integrity';
-      } else if (ag.functionalDomain === 'qa') {
-        taskDesc = 'Run Playwright E2E checks & API schema regression validation';
-      }
-      return {
-        agentId: ag.id,
-        mention: getMentionHandle(ag),
-        agentName: ag.humanName,
-        roleTitle: ag.roleTitle,
-        task: taskDesc,
-        status: idx === targetAgents.length - 1 && targetAgents.length > 2 ? 'running' : 'completed',
-        progress: idx === targetAgents.length - 1 && targetAgents.length > 2 ? 78 : 100,
-      };
-    });
-
-    const mirroredUpdates = delegations.map((d) => ({
-      agentId: d.agentId,
-      message: {
-        id: `orch_dispatch_${Date.now()}_${d.agentId}`,
-        threadId: d.agentId,
-        role: 'assistant' as const,
-        senderName: `${d.agentName} · ${d.roleTitle}`,
-        timestamp: formatNowTime(),
-        content: `Received delegation from **# Orchestrator Command**: ${d.task}.\n\nContext hydrated via 4-tier pgvector + Neo4j GraphRAG. Workstream is ${d.status === 'completed' ? 'verified and ready for review' : 'actively streaming in sandbox'}.`,
-        citations: [
-          { brainId: 'brain_org_global', tierLabel: 'Tier 1 Org Global', score: 0.94 },
-        ],
-      },
-    }));
-
-    const mentionList = delegations.map((d) => `${d.mention} (${d.agentName})`).join(', ');
-    const content = isBrainQuery
-      ? `Synthesized 4-tier memory across **Tier 1 Org Global**, **Tier 2 Cross-Functional**, and **Tier 3 Team Platform** (RRF budget 4,000 tokens).\n\nKey findings for FuzeFront MFE tokens:\n• All Studio surfaces bind strictly to \`--fa-bg-*\`, \`--fa-border*\`, and \`--fa-text-*\` custom properties with automatic \`[data-theme="light"]\` overrides.\n• Dispatched ${mentionList} to validate component token parity and backend contract sync.`
-      : isAudit
-        ? `Cluster & Security Audit dispatched to ${mentionList}.\n\nPreliminary telemetry from \`fuzeagent\` namespace confirms 100% rootless pod enforcement, FuzeKeys opaque \`secretRef\` resolution with zero plaintext leakage, and healthy Kaniko build runners. Click **Jump to Thread** below to inspect specialist logs.`
-        : `Decomposed your request into ${delegations.length} parallel specialist workstreams and dispatched to ${mentionList} over \`ws/multi-agent\`.\n\nEach agent received distilled 4-tier GraphRAG context and is reporting live progress below. Use **Jump to Thread** on any card to collaborate 1:1.`;
-
-    return {
-      content,
-      thought: {
-        summary: `Planned ${delegations.length}-agent execution graph via pgvector RRF + Neo4j OrgGraph`,
-        durationMs: 246,
-        steps: [
-          `Parsed intent & mentions from prompt: routed to ${mentionList}`,
-          'Retrieved top-6 memories via pgvector cosine similarity across Tier 1 Org Global & Tier 3 Team Platform',
-          'Expanded 2-hop Neo4j GraphRAG dependencies to attach human escalation rules & tool guardrails',
-          'Published fan-out task envelopes on ws/multi-agent event bus',
-        ],
-      },
-      toolCalls: [
-        {
-          id: `tc_orch_${Date.now()}`,
-          toolName: 'orchestrator_dispatch',
-          command: `fuze-bus dispatch --targets ${delegations.map((d) => d.agentId).join(',')} --rrf-budget 4000`,
-          durationMs: 132,
-          status: 'success',
-          output: delegations
-            .map((d) => `[ACK] ${d.agentId} (${d.mention}) -> sandbox warm, context hydrated (score 0.94)`)
-            .join('\n'),
-        },
-      ],
-      citations: [
-        { brainId: 'brain_org_global', tierLabel: 'Tier 1 Org Global', score: 0.96 },
-        { brainId: 'brain_team_platform', tierLabel: 'Tier 3 Team Platform', score: 0.94 },
-        { brainId: 'brain_cross_frontend', tierLabel: 'Tier 2 Cross · Frontend', score: 0.91 },
-      ],
-      delegations,
-      mirroredUpdates,
-    };
-  }
-
-  // Specialist agent local streaming synthesis
-  const agent = activeAgent || agents[0];
-  const primaryBrain = agent?.mountedBrainIds[1] || 'brain_team_platform';
-  const personaBrain = agent?.mountedBrainIds[agent.mountedBrainIds.length - 1] || 'brain_org_global';
-
-  const domainToolMap: Record<StudioAgent['functionalDomain'], { tool: string; cmd: string; out: string }> = {
-    backend: {
-      tool: 'pytest_runner',
-      cmd: 'pytest -v tests/test_orchestrator_stream.py --durations=3',
-      out: 'tests/test_orchestrator_stream.py::test_rrf_fusion PASSED [0.09s]\ntests/test_orchestrator_stream.py::test_ws_fanout PASSED [0.14s]\n2 passed in 0.28s — zero asyncpg leaks detected',
-    },
-    frontend: {
-      tool: 'playwright_browser',
-      cmd: 'npx tsc --noEmit && npx vite build --mode check',
-      out: 'TypeScript 5.8 strict check: 0 errors\nFuzeFront CSS variables verified across [data-theme="dark"] and [data-theme="light"]\nModule Federation remoteEntry.js ready',
-    },
-    devops: {
-      tool: 'k8s_kubectl',
-      cmd: 'kubectl get pods,networkpolicies -n fuzeagent',
-      out: 'pod/orchestrator-api-7c9f8b6d4-xk92m     1/1 Running   CPU 112m  MEM 384Mi\npod/sandbox-python-dev-5f6c98b7f-r4j2p   1/1 Running   CPU 410m  MEM 1.4Gi\nnetworkpolicy.networking.k8s.io/sandbox-egress-restrict   Active',
-    },
-    qa: {
-      tool: 'playwright_browser',
-      cmd: 'npx playwright test e2e/studio-chat.spec.ts --reporter=line',
-      out: '[chromium] Studio 3.0 3-column layout & split-grid sync ... ok (640ms)\n[chromium] Dark/Light token contrast >= 4.5:1 ... ok (290ms)\n2 passed (930ms)',
-    },
-    security: {
-      tool: 'fuzekeys_vault',
-      cmd: 'fuzekeys audit --namespace fuzeagent --strict',
-      out: '0 plaintext secrets found in env mounts\nAll 6 secretBindings resolved via opaque secretRef handles',
-    },
-  };
-
-  const domainExec = domainToolMap[agent?.functionalDomain || 'backend'];
-
-  return {
-    content: `**${agent?.humanName || 'Agent'} (${agent?.roleTitle || 'Specialist'})** processed your request inside \`${getShortImageName(agent?.imageTag || 'claude-runner:latest')}\`:\n\n• **Action**: Analyzed "${userText}" against ${agent?.squadName || 'Platform Squad'} standards and mounted 4-tier brains.\n• **Verification**: Ran \`${domainExec.tool}\` inside the isolated rootless sandbox — all checks green.\n• **Next Step**: Ready to open a PR or escalate to your paired human counterpart if you want production rollout.`,
-    thought: {
-      summary: `Consulted ${describeBrainId(primaryBrain).label} & executed ${domainExec.tool}`,
-      durationMs: 175,
-      steps: [
-        `pgvector top-k search on ${primaryBrain} (cosine threshold >= 0.85)`,
-        `Neo4j GraphRAG 2-hop lookup for ${agent?.squadName || 'squad'} conventions and guardrails`,
-        `Verified sandbox tool permissions (${domainExec.tool}: auto-approved) before execution`,
-      ],
-    },
-    toolCalls: [
-      {
-        id: `tc_ag_${Date.now()}`,
-        toolName: domainExec.tool,
-        command: domainExec.cmd,
-        durationMs: 312,
-        status: 'success',
-        output: domainExec.out,
-      },
-    ],
-    citations: [
-      { brainId: primaryBrain, tierLabel: describeBrainId(primaryBrain).label, score: 0.94 },
-      { brainId: 'brain_org_global', tierLabel: 'Tier 1 Org Global', score: 0.91 },
-      { brainId: personaBrain, tierLabel: describeBrainId(personaBrain).label, score: 0.89 },
-    ],
-  };
-}
-
 export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
   agents,
   humans,
@@ -796,9 +397,8 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [wsStatus, setWsStatus] = useState<'live' | 'local'>('local');
 
-  const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>(() =>
-    buildInitialThreads(agents)
-  );
+  const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({});
+  const [chatErrorsByThread, setChatErrorsByThread] = useState<Record<string, string>>({});
   const [composerByThread, setComposerByThread] = useState<Record<string, string>>({});
   const [streamingThreads, setStreamingThreads] = useState<Record<string, string | null>>({});
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
@@ -825,30 +425,6 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
     }
   }, [initialThreadId, agents]);
 
-  // Ensure any newly added agents get initialized threads
-  useEffect(() => {
-    setMessagesByThread((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const ag of agents) {
-        if (!next[ag.id]) {
-          changed = true;
-          next[ag.id] = [
-            {
-              id: `init_${ag.id}`,
-              threadId: ag.id,
-              role: 'assistant',
-              senderName: `${ag.humanName} · ${ag.roleTitle}`,
-              timestamp: formatNowTime(),
-              content: `Hello! I'm ${ag.humanName} (${ag.roleTitle}) in ${ag.squadName}. Connected to the Command Bus and ready to pair.`,
-            },
-          ];
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [agents]);
-
   // Cleanup timers on unmount
   useEffect(() => {
     return () => {
@@ -868,17 +444,25 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
     studioApi
       .listChatMessages(activeThreadId)
       .then((serverMsgs) => {
-        if (cancelled || !Array.isArray(serverMsgs) || serverMsgs.length === 0) return;
-        const normalized = serverMsgs.map((m) =>
-          normalizeServerChatMessage(m, activeThreadId, agentsRef.current)
-        );
+        if (cancelled || !Array.isArray(serverMsgs)) return;
+        const normalized = serverMsgs
+          .filter((message) => !isShowcaseSeedMessage(message.id))
+          .map((m) => normalizeServerChatMessage(m, activeThreadId, agentsRef.current));
         setMessagesByThread((prev) => ({
           ...prev,
           [activeThreadId]: normalized,
         }));
+        setChatErrorsByThread((prev) => ({ ...prev, [activeThreadId]: '' }));
       })
       .catch(() => {
-        // Offline or unit-test environment — preserve initial default welcome threads
+        if (!cancelled) {
+          setMessagesByThread((prev) => ({ ...prev, [activeThreadId]: [] }));
+          setChatErrorsByThread((prev) => ({
+            ...prev,
+            [activeThreadId]:
+              'Conversation history could not be loaded. Existing messages may be unavailable.',
+          }));
+        }
       });
 
     return () => {
@@ -1046,95 +630,6 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
     }
   }, [activeMessages.length, streamingThreads[activeThreadId], activeThreadId, viewMode]);
 
-  const streamLocalReply = useCallback(
-    (threadId: string, userText: string) => {
-      const targetAgent =
-        threadId === ORCHESTRATOR_THREAD_ID ? undefined : agents.find((a) => a.id === threadId);
-      const senderName =
-        threadId === ORCHESTRATOR_THREAD_ID
-          ? 'FuzeAgent Orchestrator'
-          : targetAgent
-            ? `${targetAgent.humanName} · ${targetAgent.roleTitle}`
-            : threadId;
-
-      setStreamingThreads((prev) => ({
-        ...prev,
-        [threadId]:
-          threadId === ORCHESTRATOR_THREAD_ID
-            ? 'Consulting 4-tier pgvector + Neo4j GraphRAG & planning multi-agent dispatch...'
-            : `Consulting ${targetAgent?.squadName || 'team'} brains & warming rootless sandbox...`,
-      }));
-
-      const plan = synthesizeLocalResponse(threadId, userText, agents, targetAgent);
-      const streamMsgId = `local_stream_${Date.now()}_${secureRandomHex(3)}`;
-
-      const phaseTimer = window.setTimeout(() => {
-        setStreamingThreads((prev) => ({ ...prev, [threadId]: null }));
-        const tokens = plan.content.split(' ');
-        let cursor = 0;
-
-        // Seed initial streaming message
-        setMessagesByThread((prev) => ({
-          ...prev,
-          [threadId]: [
-            ...(prev[threadId] || []),
-            {
-              id: streamMsgId,
-              threadId,
-              role: threadId === ORCHESTRATOR_THREAD_ID ? 'orchestrator' : 'assistant',
-              senderName,
-              content: '',
-              timestamp: formatNowTime(),
-              isStreaming: true,
-              thought: plan.thought,
-              citations: plan.citations,
-            },
-          ],
-        }));
-
-        const intervalId = window.setInterval(() => {
-          cursor = Math.min(tokens.length, cursor + 4);
-          const partial = tokens.slice(0, cursor).join(' ');
-          const done = cursor >= tokens.length;
-
-          setMessagesByThread((prev) => {
-            const list = prev[threadId] || [];
-            const updated = list.map((m) =>
-              m.id === streamMsgId
-                ? {
-                    ...m,
-                    content: partial,
-                    isStreaming: !done,
-                    toolCalls: done ? plan.toolCalls : m.toolCalls,
-                    delegations: done ? plan.delegations : m.delegations,
-                  }
-                : m
-            );
-
-            // Mirror orchestrator delegations into specialist threads once finished
-            if (done && plan.mirroredUpdates && plan.mirroredUpdates.length > 0) {
-              const nextMap = { ...prev, [threadId]: updated };
-              for (const mu of plan.mirroredUpdates) {
-                nextMap[mu.agentId] = [...(nextMap[mu.agentId] || []), mu.message];
-              }
-              return nextMap;
-            }
-            return { ...prev, [threadId]: updated };
-          });
-
-          if (done) {
-            window.clearInterval(intervalId);
-          }
-        }, 36);
-
-        timersRef.current.push(intervalId);
-      }, 420);
-
-      timersRef.current.push(phaseTimer);
-    },
-    [agents]
-  );
-
   const sendMessageToThread = useCallback(
     async (targetThreadId: string, rawText?: string) => {
       const trimmed = (rawText !== undefined ? rawText : composerByThread[targetThreadId] || '').trim();
@@ -1142,6 +637,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
 
       // Clear composer for this thread & mark thread active again if previously cleared
       clearedThreadsRef.current.delete(targetThreadId);
+      setChatErrorsByThread((prev) => ({ ...prev, [targetThreadId]: '' }));
       setComposerByThread((prev) => ({ ...prev, [targetThreadId]: '' }));
 
       // Handle quick slash shortcuts nicely
@@ -1176,7 +672,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
         ...prev,
         [targetThreadId]:
           targetThreadId === ORCHESTRATOR_THREAD_ID
-            ? 'Consulting 4-tier pgvector + Neo4j GraphRAG & dispatching tasks...'
+            ? 'Consulting provider and preparing task records...'
             : `Consulting ${targetAgent?.squadName || 'team'} brains & generating response...`,
       }));
 
@@ -1190,6 +686,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
           : null;
 
         setStreamingThreads((prev) => ({ ...prev, [targetThreadId]: null }));
+        setChatErrorsByThread((prev) => ({ ...prev, [targetThreadId]: '' }));
         setMessagesByThread((prev) => {
           const existing = prev[targetThreadId] || [];
           const replaced = existing.map((m) =>
@@ -1213,7 +710,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 threadId: del.agentId,
                 role: 'orchestrator',
                 senderName: 'FuzeAgent Orchestrator (Delegation)',
-                content: `Delegated workstream to ${del.mention} (${del.roleTitle}): ${del.task}`,
+                content: `Created a pending task record for ${del.mention} (${del.roleTitle}): ${del.task}. No worker execution is confirmed.`,
                 timestamp: normalizedReply.timestamp,
                 delegations: [del],
                 citations: normalizedReply.citations,
@@ -1248,12 +745,16 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
               });
           }
         }
-      } catch {
-        // Backend unreachable / offline / unit-test mode: seamlessly fall back to local streaming
-        streamLocalReply(targetThreadId, trimmed);
+      } catch (error) {
+        setStreamingThreads((prev) => ({ ...prev, [targetThreadId]: null }));
+        setComposerByThread((prev) => ({ ...prev, [targetThreadId]: trimmed }));
+        setChatErrorsByThread((prev) => ({
+          ...prev,
+          [targetThreadId]: chatFailureMessage(error),
+        }));
       }
     },
-    [agents, composerByThread, streamingThreads, onConfigureAgentEnv, onManageBrains, streamLocalReply]
+    [agents, composerByThread, streamingThreads, onConfigureAgentEnv, onManageBrains]
   );
 
   const handleClearThread = useCallback(async () => {
@@ -1883,7 +1384,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                   >
                     <span>{cit.tierLabel}</span>
                     <span className="fa-mono" style={{ opacity: 0.9 }}>
-                      {cit.score.toFixed(2)}
+                      {typeof cit.score === 'number' ? cit.score.toFixed(2) : 'score unavailable'}
                     </span>
                   </button>
                 );
@@ -2725,11 +2226,26 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 >
                   <MessageSquare size={22} style={{ color: 'var(--fa-text-muted)' }} />
                   <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--fa-text-primary)' }}>
-                    Thread cleared
+                    No messages yet
                   </div>
                   <div style={{ fontSize: '12px', color: 'var(--fa-text-secondary)', lineHeight: 1.5 }}>
-                    Send a message or click a quick prompt below to start a fresh persisted conversation.
+                    Send a message to start this conversation.
                   </div>
+                </div>
+              )}
+              {chatErrorsByThread[activeThreadId] && (
+                <div
+                  role="alert"
+                  style={{
+                    border: '1px solid var(--fa-border)',
+                    borderRadius: '8px',
+                    padding: '10px 12px',
+                    color: 'var(--fa-text-primary)',
+                    background: 'var(--fa-bg-elevated)',
+                    fontSize: '12px',
+                  }}
+                >
+                  {chatErrorsByThread[activeThreadId]}
                 </div>
               )}
               {activeMessages.map((msg) => renderMessageBubble(msg, false))}
