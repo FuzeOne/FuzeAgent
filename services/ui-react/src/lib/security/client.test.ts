@@ -21,6 +21,7 @@ import {
   getPermissions,
   getSession,
   getToken,
+  hostedIdentity,
   logout,
   setToken,
   socialStartUrl,
@@ -37,6 +38,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 beforeEach(() => {
   window.localStorage.clear()
   delete (window as unknown as Record<string, unknown>).__FUZEFRONT__
+  delete (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__
+  delete (window as unknown as Record<string, unknown>).__FRONTFUSE_PLATFORM__
 })
 
 afterEach(() => {
@@ -65,6 +68,140 @@ describe('token storage', () => {
       token: 'shell-token',
     }
     expect(getToken()).toBe('shell-token')
+  })
+
+  it('uses FuzeFront’s lazy module-federation token resolver', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      getAccessToken: () => 'host-resolved-token',
+    }
+
+    expect(getToken()).toBe('host-resolved-token')
+    expect(authHeader()).toEqual({ Authorization: 'Bearer host-resolved-token' })
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('standalone-token')
+  })
+
+  it('fails closed instead of using localStorage when the hosted resolver is missing', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {}
+
+    expect(getToken()).toBeNull()
+    expect(authHeader()).toEqual({})
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('standalone-token')
+  })
+
+  it('fails closed instead of using localStorage when the hosted resolver returns no token', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      getAccessToken: () => null,
+    }
+
+    expect(getToken()).toBeNull()
+    expect(authHeader()).toEqual({})
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('standalone-token')
+  })
+
+  it('fails closed instead of using localStorage when the hosted resolver throws', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      getAccessToken: () => {
+        throw new Error('host session unavailable')
+      },
+    }
+
+    expect(getToken()).toBeNull()
+    expect(authHeader()).toEqual({})
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('standalone-token')
+  })
+
+  it('fails closed in platform mode when the federation context is missing', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_PLATFORM__ = true
+
+    expect(getToken()).toBeNull()
+  })
+
+  it('does not use a legacy bridge token when the current host context has no resolver', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FUZEFRONT__ = {
+      token: 'legacy-shell-token',
+    }
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {}
+
+    expect(getToken()).toBeNull()
+  })
+
+  it('resolves hosted identity from the FuzeFront federation context', () => {
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      user: {
+        id: 'user-1',
+        tenantId: 'user-home-tenant',
+        email: 'operator@example.test',
+        roles: ['operator'],
+      },
+      session: { userId: 'user-1', tenantId: 'tenant-1' },
+    }
+
+    expect(hostedIdentity()).toEqual({
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      roles: ['operator'],
+      email: 'operator@example.test',
+      authMode: 'federated-jwks',
+    })
+  })
+
+  it('maps identity and active organization from the FuzeFront bridge snapshot', () => {
+    ;(window as unknown as Record<string, unknown>).__FUZEFRONT__ = {
+      getContext: () => ({
+        user: { id: 'bridge-user', email: 'bridge@example.test', roles: ['member'] },
+        activeOrganization: { id: 'bridge-tenant' },
+      }),
+    }
+
+    expect(hostedIdentity()).toEqual({
+      userId: 'bridge-user',
+      tenantId: 'bridge-tenant',
+      roles: ['member'],
+      email: 'bridge@example.test',
+      authMode: 'federated-jwks',
+    })
+  })
+
+  it('uses the live session tenant and does not reuse a stale bridge identity after sign-out', () => {
+    ;(window as unknown as Record<string, unknown>).__FUZEFRONT__ = {
+      getContext: () => ({
+        user: { id: 'stale-user', email: 'stale@example.test', roles: [] },
+        activeOrganization: { id: 'stale-tenant' },
+      }),
+    }
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      user: null,
+      session: null,
+    }
+
+    expect(hostedIdentity()).toBeNull()
+  })
+
+  it('maps the current FuzeFront session user and tenant before bridge fallbacks', () => {
+    ;(window as unknown as Record<string, unknown>).__FUZEFRONT__ = {
+      getContext: () => ({
+        user: { id: 'bridge-user', email: 'bridge@example.test', roles: [] },
+        activeOrganization: { id: 'bridge-tenant' },
+      }),
+    }
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      user: { id: 'user-1', email: 'operator@example.test', roles: ['operator'] },
+      session: { userId: 'user-1', tenantId: 'tenant-1' },
+    }
+
+    expect(hostedIdentity()).toEqual({
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      roles: ['operator'],
+      email: 'operator@example.test',
+      authMode: 'federated-jwks',
+    })
   })
 
   it('falls back to its own stored token when standalone', () => {

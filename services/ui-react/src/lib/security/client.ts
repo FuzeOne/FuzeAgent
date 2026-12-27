@@ -58,13 +58,45 @@ export class SecurityError extends Error {
 // Token storage
 // ---------------------------------------------------------------------------
 //
-// When FuzeAgent runs INSIDE the FuzeFront shell the host owns the session and
-// exposes it on `window.__FUZEFRONT__`; we read it and never write it. Standalone,
-// we hold the token ourselves after a `/session/exchange`.
+// When FuzeAgent runs inside the FuzeFront shell, the host owns the session and
+// exposes a lazy token resolver on `window.__FRONTFUSE_CONTEXT__`; we read it
+// without persisting the token. Standalone, we hold the token ourselves after a
+// `/session/exchange`.
 
 interface FuzeFrontSentinel {
+  getContext?: () => {
+    user?: {
+      id?: string
+      userId?: string
+      email?: string
+      tenantId?: string | null
+      roles?: string[]
+    } | null
+    tenantId?: string | null
+    activeOrganization?: { id?: string } | null
+  }
   token?: string
-  user?: { userId?: string; email?: string; tenantId?: string | null; roles?: string[] }
+  user?: {
+    id?: string
+    userId?: string
+    email?: string
+    tenantId?: string | null
+    roles?: string[]
+  }
+}
+
+interface FuzeFrontRuntimeContext {
+  /** Host-owned, lazy token resolver. The shell never exposes the token itself. */
+  getAccessToken?: () => string | null | undefined
+  user?: {
+    id?: string
+    userId?: string
+    email?: string
+    tenantId?: string | null
+    roles?: string[]
+  } | null
+  session?: { userId?: string; tenantId?: string | null } | null
+  activeOrganization?: { id?: string } | null
 }
 
 function sentinel(): FuzeFrontSentinel | undefined {
@@ -74,10 +106,45 @@ function sentinel(): FuzeFrontSentinel | undefined {
     | undefined
 }
 
+function runtimeContext(): FuzeFrontRuntimeContext | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as unknown as Record<string, unknown>)
+    .__FRONTFUSE_CONTEXT__ as FuzeFrontRuntimeContext | undefined
+}
+
 export function getToken(): string | null {
-  const hosted = sentinel()?.token
-  if (hosted) return hosted
   if (typeof window === 'undefined') return null
+
+  let context: FuzeFrontRuntimeContext | undefined
+  try {
+    context = runtimeContext()
+  } catch {
+    // If the host context cannot be read, do not fall back to a possibly stale
+    // standalone token in the shared origin's localStorage.
+    return null
+  }
+
+  // Presence of the current host context claims token ownership even when the
+  // resolver is missing, returns null, or throws. In all three cases fail
+  // closed; never substitute a localStorage or legacy bridge token.
+  if (context != null) {
+    try {
+      const hosted = context.getAccessToken?.()
+      return typeof hosted === 'string' && hosted.length > 0 ? hosted : null
+    } catch {
+      return null
+    }
+  }
+
+  const bridge = sentinel()
+  // Older host shells exposed a raw token. Preserve that compatibility only
+  // when the current federation context is absent.
+  if (bridge?.token) return bridge.token
+
+  const platformMode =
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_PLATFORM__ === true
+  if (bridge != null || platformMode) return null
+
   try {
     return window.localStorage.getItem(TOKEN_STORAGE_KEY)
   } catch {
@@ -284,13 +351,30 @@ export async function getPermissions(
 
 /** Identity exposed by the FuzeFront shell, when FuzeAgent is running embedded. */
 export function hostedIdentity(): Identity | null {
-  const user = sentinel()?.user
-  if (!user?.userId) return null
+  const bridge = sentinel()
+  const context = runtimeContext()
+  let snapshot: ReturnType<NonNullable<FuzeFrontSentinel['getContext']>> | undefined
+  try {
+    snapshot = bridge?.getContext?.()
+  } catch {
+    snapshot = undefined
+  }
+  // An explicit null user in the current federation context means signed out;
+  // do not resurrect identity from a stale bridge snapshot during a switch.
+  const user = context != null ? context.user ?? undefined : snapshot?.user ?? bridge?.user
+  const userId = context?.session?.userId ?? user?.userId ?? user?.id
+  if (!userId) return null
   return {
-    userId: user.userId,
-    tenantId: user.tenantId ?? null,
-    roles: user.roles ?? [],
-    email: user.email,
+    userId,
+    tenantId:
+      context?.session?.tenantId ??
+      user?.tenantId ??
+      context?.activeOrganization?.id ??
+      snapshot?.tenantId ??
+      snapshot?.activeOrganization?.id ??
+      null,
+    roles: user?.roles ?? [],
+    email: user?.email,
     authMode: 'federated-jwks',
   }
 }
