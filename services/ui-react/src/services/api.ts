@@ -66,12 +66,11 @@ export const apiClient = {
   },
 
   async terminateSandbox(sandboxId: string) {
-    try {
-      const res = await axios.post(`${ORCHESTRATOR_BASE}/sandboxes/${sandboxId}/terminate`, {}, { timeout: 5000 });
-      return res.data;
-    } catch {
-      return { success: true };
+    const res = await axios.post(`${ORCHESTRATOR_BASE}/sandboxes/${sandboxId}/terminate`, {}, { timeout: 5000 });
+    if (res.data?.status !== 'terminated') {
+      throw new Error('Sandbox termination was not confirmed by the backend.');
     }
+    return res.data;
   },
 
   // Brains Hierarchy
