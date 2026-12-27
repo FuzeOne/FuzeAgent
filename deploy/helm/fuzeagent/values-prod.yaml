@@ -46,16 +46,32 @@ hierarchyApi:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-hierarchy-api
     tag: 3141aeed789c
+  affinity: &offControlPlane
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: fuzeinfra.io/pool
+                operator: In
+                values: [elastic]
+  tolerations: &elasticToleration
+    - key: fuzeinfra.io/elastic
+      operator: Exists
+      effect: PreferNoSchedule
 
 ui:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-ui
     tag: 3141aeed789c
+  affinity: *offControlPlane
+  tolerations: *elasticToleration
 
 mcpServer:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-mcp-server
     tag: 3141aeed789c
+  affinity: *offControlPlane
+  tolerations: *elasticToleration
 
 # Admin console — host sits under the *.prod.fuzefront.com wildcard, which is
 # already behind Cloudflare Access email-OTP + routed through the CF tunnel to
@@ -87,6 +103,19 @@ postgres:
 redis:
   storageClassName: local-path
   claimName: redis-data-v2
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: fuzeinfra.io/pool
+                operator: In
+                values: [elastic]
+  tolerations:
+    - key: fuzeinfra.io/elastic
+      operator: Exists
+      effect: PreferNoSchedule
+
 
 rabbitmq:
   storageClassName: local-path
