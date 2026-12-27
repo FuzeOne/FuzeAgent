@@ -26,6 +26,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from fastapi import HTTPException
+
 try:
     from .database import get_db_connection
 except ImportError:
@@ -1486,13 +1488,26 @@ def _mark_db_unavailable(exc: Exception) -> None:
     _db_unavailable_until = time.monotonic() + _DB_COOLDOWN_SECONDS
     _last_storage_mode = "memory"
     logger.warning(
-        "Studio store PostgreSQL unavailable (%s); using in-memory fallback",
+        "Studio store PostgreSQL unavailable (%s); reads may use memory, writes fail",
         type(exc).__name__,
     )
 
 
 def _should_try_db() -> bool:
     return time.monotonic() >= _db_unavailable_until
+
+
+def _raise_persistence_unavailable() -> None:
+    """Fail writes explicitly when PostgreSQL is unavailable.
+
+    Reads may still use the seeded memory snapshot, but accepting a write into
+    process memory would make an API success response look durable when it is
+    lost on restart.
+    """
+    raise HTTPException(
+        status_code=503,
+        detail="Persistent storage is unavailable; the write was not saved.",
+    )
 
 
 _SQL_COUNT: Dict[str, str] = {
@@ -1701,9 +1716,7 @@ async def _upsert_entity(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    mem[entity][item_id] = copy.deepcopy(record)
-    return copy.deepcopy(record)
+    _raise_persistence_unavailable()
 
 
 async def _delete_entity(
@@ -1725,8 +1738,7 @@ async def _delete_entity(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    return mem[entity].pop(item_id, None) is not None
+    _raise_persistence_unavailable()
 
 
 # ---------------------------------------------------------------------------
@@ -2237,11 +2249,7 @@ async def append_chat_message(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    if thread_id not in mem["chat"]:
-        mem["chat"][thread_id] = copy.deepcopy(DEFAULT_CHAT_MESSAGES.get(thread_id, []))
-    mem["chat"][thread_id].append(copy.deepcopy(record))
-    return copy.deepcopy(record)
+    _raise_persistence_unavailable()
 
 
 async def clear_chat_messages(
@@ -2266,7 +2274,4 @@ async def clear_chat_messages(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    removed = len(mem["chat"].get(thread_id, []))
-    mem["chat"][thread_id] = []
-    return removed
+    _raise_persistence_unavailable()

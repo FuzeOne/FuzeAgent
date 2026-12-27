@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   Send, 
   Plus, 
@@ -22,7 +22,7 @@ import {
 } from '../design-system';
 import { AGENT_PERSONAS } from '../components/MultiAgentChatWorkspace';
 import type { AgentPersona } from '../components/MultiAgentChatWorkspace';
-import { apiClient } from '../services/api';
+import { studioApi } from '../services/studioApi';
 
 interface ChatMessage {
   id: string;
@@ -46,90 +46,49 @@ interface ChatThread {
   pinned?: boolean;
 }
 
-const INITIAL_THREADS: ChatThread[] = [
-  {
-    id: 'thread_la_time',
-    title: 'LA Timezone Verification',
-    agentId: 'python-dev',
-    lastMessage: 'Verified Los Angeles time is 03:30 AM PDT.',
-    updatedAt: 'Just now',
-    pinned: true,
-  },
-  {
-    id: 'thread_frontend_crossbrain',
-    title: 'Frontend Cross-Brain & UI Components',
-    agentId: 'react-dev',
-    lastMessage: 'Shared chat-ui components promoted to izzywdev registry.',
-    updatedAt: '10m ago',
-    pinned: true,
-  },
-  {
-    id: 'thread_devops_helm',
-    title: 'ArgoCD Post-Sync & K8s Pods',
-    agentId: 'devops-lead',
-    lastMessage: 'Cluster healthy on contabo-prod node.',
-    updatedAt: '1h ago',
-  },
-];
+const THREADS_STORAGE_KEY = 'fuzeagent_chat_threads_v1';
+const ACTIVE_THREAD_STORAGE_KEY = 'fuzeagent_active_chat_thread_v1';
 
-const INITIAL_MESSAGES_BY_THREAD: Record<string, ChatMessage[]> = {
-  thread_la_time: [
-    {
-      id: 'm1',
-      role: 'user',
-      content: 'What is the current time in Los Angeles?',
-      timestamp: '12:30 PM',
-    },
-    {
-      id: 'm2',
-      role: 'agent',
-      content: 'The current time in Los Angeles, California is 03:30 AM PDT.',
-      timestamp: '12:30 PM',
-      thought: 'Querying world time engine for America/Los_Angeles timezone and formatting via TimeInZoneCard.',
-      toolCall: {
-        tool: 'world_clock.get_time(timezone="America/Los_Angeles")',
-        output: '{"status": "ok", "timezone": "America/Los_Angeles", "time": "03:30 AM PDT"}',
-      },
-    },
-  ],
-  thread_frontend_crossbrain: [
-    {
-      id: 'm3',
-      role: 'user',
-      content: 'Verify cross-functional frontend brain architecture and chat workspace exports.',
-      timestamp: '12:20 PM',
-    },
-    {
-      id: 'm4',
-      role: 'agent',
-      content: 'I have verified that all frontend agents share the cross-functional brain `brain_cross_frontend` for design tokens and chat UI components, alongside their product-specific agent memory.',
-      timestamp: '12:21 PM',
-      thought: 'Evaluating multi-tier brain hierarchy: Org Global -> Cross-Functional Frontend -> Team Platform -> Agent React Dev.',
-      toolCall: {
-        tool: 'fuzeagent.get_agent_brains(agent_id="react-dev")',
-        output: 'Resolved 4 tiers: [brain_agent_react_dev, brain_team_platform, brain_cross_frontend, brain_org_global]',
-      },
-    },
-  ],
-  thread_devops_helm: [
-    {
-      id: 'm5',
-      role: 'user',
-      content: 'Check active agent sandbox pods in fuzeagent namespace.',
-      timestamp: '11:45 AM',
-    },
-    {
-      id: 'm6',
-      role: 'agent',
-      content: 'All Kubernetes sandbox pods and containers in the fuzeagent namespace are 1/1 Running with healthy liveness probes.',
-      timestamp: '11:46 AM',
-      toolCall: {
-        tool: 'kubectl get pods -n fuzeagent',
-        output: 'fuzeagent-orchestrator-7d84f 1/1 Running\nfuzeagent-sandbox-runner-9c22b 1/1 Running',
-      },
-    },
-  ],
-};
+function loadStoredThreads(): ChatThread[] {
+  try {
+    const value = localStorage.getItem(THREADS_STORAGE_KEY);
+    const parsed = value ? JSON.parse(value) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredThreads(threads: ChatThread[]) {
+  try {
+    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads));
+  } catch {
+    // The message history remains on the server if browser storage is unavailable.
+  }
+}
+
+function loadActiveThreadId(threads: ChatThread[]): string {
+  try {
+    const storedId = localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY);
+    if (storedId && threads.some(thread => thread.id === storedId)) return storedId;
+  } catch {
+    // Fall back to the first saved thread.
+  }
+  return threads[0]?.id || '';
+}
+
+function toChatMessage(message: { id: string; role: string; content: string; timestamp?: string; thought?: string; toolCalls?: Array<{ command?: string; output?: string; toolName?: string }> }): ChatMessage {
+  return {
+    id: message.id,
+    role: message.role === 'user' ? 'user' : message.role === 'system' ? 'system' : 'agent',
+    content: message.content,
+    timestamp: message.timestamp || '',
+    thought: message.thought,
+    toolCall: message.toolCalls?.[0]
+      ? { tool: message.toolCalls[0].toolName || message.toolCalls[0].command || 'tool', output: message.toolCalls[0].output || '' }
+      : undefined,
+  };
+}
 
 const AVAILABLE_MODELS = [
   { id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet (Hybrid Reasoning)' },
@@ -139,28 +98,32 @@ const AVAILABLE_MODELS = [
 ];
 
 export const StandaloneChatPage: React.FC = () => {
-  const [threads, setThreads] = useState<ChatThread[]>(INITIAL_THREADS);
-  const [activeThreadId, setActiveThreadId] = useState<string>('thread_la_time');
-  const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>(INITIAL_MESSAGES_BY_THREAD);
+  const [threads, setThreads] = useState<ChatThread[]>(loadStoredThreads);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => loadActiveThreadId(loadStoredThreads()));
+  const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({});
   const [selectedAgent, setSelectedAgent] = useState<AgentPersona>(AGENT_PERSONAS[0]);
   const [selectedModel, setSelectedModel] = useState<string>('claude-3-7-sonnet');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [input, setInput] = useState<string>('');
   const [isThinking, setIsThinking] = useState<boolean>(false);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [streamingThought, setStreamingThought] = useState<string | null>(null);
   const [showRightDrawer, setShowRightDrawer] = useState<boolean>(true);
-  const [sandboxLogs, setSandboxLogs] = useState<string[]>([
+  const sandboxLogs = [
     '[sandbox-init] Container runtime gVisor v2.1 sandbox attached',
     '[brain-store] Ingested org_global context (1,420 tokens)',
     '[brain-store] Ingested cross_functional context for domain (frontend/devops)',
     '[bus] Listening on /ws/agents/stream',
-  ]);
+  ];
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const currentThread = threads.find(t => t.id === activeThreadId) || threads[0];
-  const currentMessages = messagesByThread[activeThreadId] || [];
+  const currentThread = threads.find(t => t.id === activeThreadId);
+  const currentMessages = useMemo(
+    () => messagesByThread[activeThreadId] || [],
+    [activeThreadId, messagesByThread],
+  );
 
   // Synchronize persona with thread
   useEffect(() => {
@@ -174,28 +137,52 @@ export const StandaloneChatPage: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [currentMessages, isThinking, streamingThought]);
 
+  useEffect(() => {
+    if (!activeThreadId) return;
+    let cancelled = false;
+    studioApi.listChatMessages(activeThreadId)
+      .then(messages => {
+        if (!cancelled) {
+          setMessagesByThread(prev => ({ ...prev, [activeThreadId]: messages.map(toChatMessage) }));
+        }
+      })
+      .catch(error => console.error('Failed to load conversation messages:', error));
+    return () => { cancelled = true; };
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    if (threads.length > 0) return;
+    const newThread: ChatThread = {
+      id: `thread_${crypto.randomUUID()}`,
+      title: 'New Conversation',
+      agentId: AGENT_PERSONAS[0].id,
+      lastMessage: '',
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [newThread];
+    saveStoredThreads(next);
+    try { localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, newThread.id); } catch { /* ignore */ }
+    setThreads(next);
+    setActiveThreadId(newThread.id);
+  }, [threads.length]);
+
   const handleCreateNewThread = () => {
-    const newId = `thread_${Date.now()}`;
+    const newId = `thread_${crypto.randomUUID()}`;
     const newThread: ChatThread = {
       id: newId,
       title: 'New Conversation',
       agentId: selectedAgent.id,
-      lastMessage: 'Ready to assist',
-      updatedAt: 'Just now',
+      lastMessage: '',
+      updatedAt: new Date().toISOString(),
     };
-    setThreads(prev => [newThread, ...prev]);
+    setThreads(prev => {
+      const next = [newThread, ...prev];
+      saveStoredThreads(next);
+      return next;
+    });
+    try { localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, newId); } catch { /* ignore */ }
     setActiveThreadId(newId);
-    setMessagesByThread(prev => ({
-      ...prev,
-      [newId]: [
-        {
-          id: `init_${newId}`,
-          role: 'agent',
-          content: `Hello! I am your ${selectedAgent.name}. Connected to the multi-tier Brain memory bus. How can I assist you in this workspace?`,
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ],
-    }));
+    setMessagesByThread(prev => ({ ...prev, [newId]: [] }));
   };
 
   const handlePopoutWindow = () => {
@@ -205,130 +192,49 @@ export const StandaloneChatPage: React.FC = () => {
     window.open(popoutUrl, 'FuzeAgentChatWindow', 'width=1240,height=880,menubar=no,toolbar=no');
   };
 
-  const handleSend = () => {
-    if (!input.trim() || isThinking) return;
+  const handleSend = async () => {
+    if (!input.trim() || isThinking || !activeThreadId) return;
     const userText = input.trim();
     setInput('');
-
-    const newMsg: ChatMessage = {
-      id: `usr_${Date.now()}`,
-      role: 'user',
-      content: userText,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    setMessagesByThread(prev => ({
-      ...prev,
-      [activeThreadId]: [...(prev[activeThreadId] || []), newMsg],
-    }));
-
+    setChatError(null);
     setIsThinking(true);
     setStreamingThought(`Formulating reasoning trace across ${selectedAgent.name} and resolving brain hierarchy...`);
 
-    const targetBrainId = selectedAgent.brainId || `brain_cross_${selectedAgent.functionalDomain || 'backend'}`;
-    const lower = userText.toLowerCase();
-
-    // Call real backend orchestrator RAG chat first
-    apiClient.chatWithBrain(targetBrainId, userText)
-      .then((data) => {
-        setIsThinking(false);
-        setStreamingThought(null);
-
-        let responseText = data?.reply;
-        let thoughtTrace = data?.citations && data.citations.length > 0
-          ? `Live pgvector RAG: matched "${data.citations[0].title}" (score: ${data.citations[0].score})`
-          : `Live pgvector semantic search evaluated in ${targetBrainId}.`;
-        let toolCall: { tool: string; output: string } | undefined = undefined;
-
-        // If backend returned generic fallback or was offline, evaluate domain-specific cards/tools
-        if (!responseText || responseText.includes("found no relevant documents")) {
-          if (/\b(hi|hello|hey|greetings|howdy)\b/i.test(lower)) {
-            responseText = `Hello! I am your ${selectedAgent.name}. Connected to the multi-tier Brain memory bus. How can I assist you in this workspace?`;
-            thoughtTrace = 'User initiated casual conversation; responding warmly with personal touch.';
-          } else if (lower.includes('time in') || lower.includes('time now') || lower.includes('la time')) {
-            const now = new Date();
-            const laTime = now.toLocaleTimeString('en-US', { 
-              timeZone: 'America/Los_Angeles', 
-              hour: '2-digit', 
-              minute: '2-digit' 
-            });
-            responseText = `The current time in Los Angeles, California is ${laTime} PDT.`;
-            thoughtTrace = 'Querying world time engine for America/Los_Angeles timezone and rendering interactive TimeInZoneCard.';
-            toolCall = {
-              tool: 'world_clock.get_time(timezone="America/Los_Angeles")',
-              output: JSON.stringify({ status: 'ok', timezone: 'America/Los_Angeles', time: `${laTime} PDT` }),
-            };
-            setSandboxLogs(prev => [...prev, `[tool] world_clock executed -> ${laTime} PDT`]);
-          } else if (lower.includes('brain') || lower.includes('multi-tier') || lower.includes('hierarchy') || lower.includes('tier')) {
-            responseText = `Multi-tier Brain architecture active in this cluster:\n- 🏢 Tier 1: Org Global Brain (\`brain_org_global\`)\n- 🔀 Tier 2: Cross-Functional Domain (\`brain_cross_backend\` / \`frontend\` / \`devops\`)\n- 👥 Tier 3: Team Brain (\`brain_team_platform\`)\n- 👤 Tier 4: Agent Persona Memory (\`brain_agent_${selectedAgent.id}\`)\n\nAll CRUD REST endpoints (\`/api/brains\`) and dual MCP servers are operational with Reciprocal Rank Fusion (RRF).`;
-            thoughtTrace = 'Querying orchestrator brain_store and verifying dual MCP tool exposition.';
-            toolCall = {
-              tool: `fuzeagent.get_agent_brains(agent_id="${selectedAgent.id}")`,
-              output: 'Resolved 4 tiers: [brain_agent_' + selectedAgent.id + ', brain_team_platform, brain_cross_' + (selectedAgent.functionalDomain || 'backend') + ', brain_org_global]',
-            };
-          } else if (lower.includes('pytest') || lower.includes('test')) {
-            responseText = 'Ran complete test suite across 9 test cases in `services/orchestrator/tests/test_brain_crud_and_mcp.py`. All tests passed (100% pass rate).';
-            thoughtTrace = 'Invoking pytest with in-memory SQLite resilient fallback; verifying CRUD lifecycle & cross-functional domains.';
-            toolCall = {
-              tool: 'pytest -v services/orchestrator/tests/test_brain_crud_and_mcp.py',
-              output: '9 passed, 0 failed in 0.85s (100% pass rate)',
-            };
-            setSandboxLogs(prev => [...prev, '[tool] pytest executed -> 9 passed in 0.85s']);
-          } else if (lower.includes('pod') || lower.includes('k8s') || lower.includes('kubectl')) {
-            responseText = 'Active sandbox container pods verified in `fuzeagent` namespace on `contabo-prod`. Zero evictions, zero OOMKills.';
-            thoughtTrace = 'Checking pod telemetry via Kubernetes API driver.';
-            toolCall = {
-              tool: 'kubectl get pods -n fuzeagent',
-              output: 'orchestrator-7b4ff 1/1 Running\nui-7988f 1/1 Running\npostgres-849fd 1/1 Running',
-            };
-          } else {
-            responseText = `Regarding "${userText}": As your ${selectedAgent.name}, I've analyzed your prompt against our active architecture and brain memory. How would you like to proceed with this task?`;
-            thoughtTrace = `Evaluated user intent for prompt "${userText}" across active persona memory.`;
-          }
-        }
-
-        setMessagesByThread(prev => ({
-          ...prev,
-          [activeThreadId]: [
-            ...(prev[activeThreadId] || []),
-            {
-              id: `agt_${Date.now()}`,
-              role: 'agent',
-              content: responseText,
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              thought: thoughtTrace,
-              toolCall,
-            },
-          ],
-        }));
-
-        // Update thread last message
-        setThreads(prev =>
-          prev.map(t =>
-            t.id === activeThreadId
-              ? { ...t, lastMessage: responseText.slice(0, 60) + '...', updatedAt: 'Just now' }
-              : t
-          )
-        );
-      })
-      .catch((err) => {
-        setIsThinking(false);
-        setStreamingThought(null);
-        console.warn('Error querying brain API:', err);
-        setMessagesByThread(prev => ({
-          ...prev,
-          [activeThreadId]: [
-            ...(prev[activeThreadId] || []),
-            {
-              id: `agt_${Date.now()}`,
-              role: 'agent',
-              content: `Regarding "${userText}": As your ${selectedAgent.name}, I received your prompt and evaluated it against active architecture context.`,
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              thought: `Synthesized context for prompt "${userText}".`,
-            },
-          ],
-        }));
+    try {
+      const result = await studioApi.sendChatMessage({
+        thread_id: activeThreadId,
+        agent_id: selectedAgent.id,
+        content: userText,
       });
+      const replyText = typeof result?.reply_message?.content === 'string'
+        ? result.reply_message.content.trim()
+        : '';
+      if (!replyText) {
+        setChatError('No response was generated. The chat backend returned no reply; retry when it is available.');
+        setInput(userText);
+        return;
+      }
+
+      const sentMessages = [result.user_message, result.reply_message].map(toChatMessage);
+      setMessagesByThread(prev => ({
+        ...prev,
+        [activeThreadId]: [...(prev[activeThreadId] || []), ...sentMessages],
+      }));
+      setThreads(prev => {
+        const next = prev.map(thread => thread.id === activeThreadId
+          ? { ...thread, lastMessage: replyText.slice(0, 60), updatedAt: new Date().toISOString() }
+          : thread);
+        saveStoredThreads(next);
+        return next;
+      });
+    } catch (error) {
+      console.error('Failed to send message:', error);
+      setChatError('Chat backend request failed. No response was generated; retry when the connection is available.');
+      setInput(userText);
+    } finally {
+      setIsThinking(false);
+      setStreamingThought(null);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -408,7 +314,10 @@ export const StandaloneChatPage: React.FC = () => {
               return (
                 <button
                   key={thread.id}
-                  onClick={() => setActiveThreadId(thread.id)}
+                  onClick={() => {
+                    setActiveThreadId(thread.id);
+                    try { localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, thread.id); } catch { /* ignore */ }
+                  }}
                   className={`w-full text-left p-2.5 rounded-xl transition-all flex items-start gap-2.5 border ${
                     isActive
                       ? 'bg-gradient-to-r from-indigo-950/60 to-slate-900 border-indigo-500/40 text-white shadow-md'
@@ -447,11 +356,13 @@ export const StandaloneChatPage: React.FC = () => {
                     key={persona.id}
                     onClick={() => {
                       setSelectedAgent(persona);
-                      setThreads(prev =>
-                        prev.map(t =>
+                      setThreads(prev => {
+                        const next = prev.map(t =>
                           t.id === activeThreadId ? { ...t, agentId: persona.id } : t
-                        )
-                      );
+                        );
+                        saveStoredThreads(next);
+                        return next;
+                      });
                     }}
                     className={`p-2 rounded-lg text-center border transition-all flex flex-col items-center gap-1 ${
                       isSelected
@@ -546,6 +457,11 @@ export const StandaloneChatPage: React.FC = () => {
               toolCall={msg.toolCall}
             />
           ))}
+          {chatError && (
+            <div role="alert" className="mx-4 my-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+              {chatError}
+            </div>
+          )}
 
           {isThinking && (
             <div className="my-3">
