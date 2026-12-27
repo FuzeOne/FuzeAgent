@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
 from services.orchestrator.database import DatabaseManager
 from services.orchestrator.task_execution_engine import (
     ExecutionContext,
