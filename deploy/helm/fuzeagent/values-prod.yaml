@@ -103,18 +103,6 @@ postgres:
 redis:
   storageClassName: local-path
   claimName: redis-data-v2
-  affinity:
-    nodeAffinity:
-      requiredDuringSchedulingIgnoredDuringExecution:
-        nodeSelectorTerms:
-          - matchExpressions:
-              - key: fuzeinfra.io/pool
-                operator: In
-                values: [elastic]
-  tolerations:
-    - key: fuzeinfra.io/elastic
-      operator: Exists
-      effect: PreferNoSchedule
 
 
 rabbitmq:
