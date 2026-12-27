@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { OrgChartFlowCanvas } from '../OrgChartFlowCanvas';
 import { AgentsGridView } from '../AgentsGridView';
 import { TemplatesAndImagesGrid } from '../TemplatesAndImagesGrid';
@@ -106,6 +108,42 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     expect(screen.getAllByText(/Orchestrator/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/John/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Split Grid/i).length).toBeGreaterThan(0);
+  });
+
+  it('opens and dismisses the mobile thread and context drawers', () => {
+    const { container } = render(
+      <OrchestratorChatStudio
+        agents={DEFAULT_STUDIO_AGENTS}
+        humans={DEFAULT_HUMAN_COUNTERPARTS}
+        initialThreadId="orchestrator"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show conversation threads' }));
+    expect(screen.getByRole('button', { name: 'Close conversation threads' })).toBeTruthy();
+    expect(container.querySelector('.fa-chat-thread-drawer.open')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close conversation threads' }));
+    expect(container.querySelector('.fa-chat-thread-drawer.open')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show context inspector' }));
+    expect(screen.getByRole('button', { name: 'Close context inspector' })).toBeTruthy();
+    expect(container.querySelector('.fa-chat-inspector.mobile-open')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close context inspector' }));
+    expect(container.querySelector('.fa-chat-inspector.mobile-open')).toBeNull();
+  });
+
+  it('keeps Studio Chat single-column and viewport-safe at phone widths', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/fuzeagent-ui/studio.css'), 'utf8');
+    const mobileRules = css.split('@media (max-width: 768px)')[1]?.split('@media (max-width: 420px)')[0] || '';
+
+    expect(mobileRules).toContain('height: calc(100dvh - 92px) !important');
+    expect(mobileRules).toContain('min-height: 0 !important');
+    expect(mobileRules).toContain('.fa-chat-thread-drawer.open');
+    expect(mobileRules).toContain('.fa-chat-inspector.mobile-open');
+    expect(mobileRules).toContain('grid-template-columns: minmax(0, 1fr) !important');
+    expect(mobileRules).toContain('env(safe-area-inset-bottom, 0px)');
   });
 
   it('renders AgentEnvSetupStudio with Memory, Image, Setup Script, Tools & Skills tabs', () => {
