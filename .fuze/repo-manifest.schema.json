@@ -8,7 +8,6 @@
     "repo",
     "class",
     "tier",
-    "expert",
     "agents"
   ],
   "additionalProperties": false,
@@ -16,6 +15,31 @@
     "repo": {
       "type": "string",
       "description": "owner/name, e.g. FuzeOne/FuzeFront"
+    },
+    "layout": {
+      "enum": [
+        "single",
+        "monorepo"
+      ],
+      "default": "single",
+      "description": "Baseline v2. How many products this repository holds. ABSENT means 'single' -- the one-product-per-repo layout every v1 manifest describes, unchanged: the root-level expert, expertMonitors, identity.namespace and ci.runner all describe THE product. 'monorepo' means the repository holds several products, each declared in `projects[]` with its own path, identity namespace and expert; governance (governance/, agent-templates/, .claude/, .github/workflows/) is still stamped ONCE at the repository root, and the per-project gates run once per project with that project's directory as their root. See governance/monorepo-mode.md."
+    },
+    "projects": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Baseline v2, `layout: monorepo` only (and REQUIRED there). One entry per product the repository holds. Paths must be distinct and must not nest, because every changed file is routed to exactly one project (the longest-prefix owner) -- an expert, a CODEOWNERS block, a path-filtered job and an @fuze mention all key off that answer, so an ambiguous owner would be a silent coin-flip. `class` must be the SAME on every project and equal to the root `class`: a repository has one visibility (governance/repo-classes.md rule 3), so a mixed value is a manifest that cannot be true, and gate-manifest rejects it rather than picking one.",
+      "items": {
+        "$ref": "#/$defs/project"
+      }
+    },
+    "owners": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9._-]+)?$"
+      },
+      "description": "Baseline v2, `layout: monorepo` only. Default code owners (@user or @org/team) for everything no project owns: the root `*` line of the GENERATED CODEOWNERS. Omit to keep '@izzywdev', the canonical default."
     },
     "class": {
       "enum": [
@@ -35,7 +59,7 @@
     },
     "expert": {
       "type": "string",
-      "description": "The required <repo>-expert agent name, e.g. fuzefront-expert."
+      "description": "The required <repo>-expert agent name, e.g. fuzefront-expert. REQUIRED when `layout` is absent or 'single'. Under `layout: monorepo` each project declares its own expert in `projects[].expert`; a root-level expert is then optional and, when present, names the repository-wide expert (e.g. fuze-products-expert)."
     },
     "baselineRef": {
       "type": "string",
@@ -746,6 +770,163 @@
           }
         }
       }
+    },
+    {
+      "$comment": "Baseline v2 layout rule. A manifest with no `layout` (or 'single') is the v1 shape: it needs a root `expert` and may not declare `projects`. A monorepo needs `projects`. Mixed `class` values cannot be expressed in JSON Schema (it has no cross-item equality), so gate_manifest.py checks that semantically, in both its full and structural modes.",
+      "if": {
+        "properties": {
+          "layout": {
+            "const": "monorepo"
+          }
+        },
+        "required": [
+          "layout"
+        ]
+      },
+      "then": {
+        "required": [
+          "projects"
+        ]
+      },
+      "else": {
+        "required": [
+          "expert"
+        ],
+        "not": {
+          "required": [
+            "projects"
+          ]
+        }
+      }
     }
-  ]
+  ],
+  "$defs": {
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path",
+        "identity",
+        "expert",
+        "class"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "Short project name, unique within the repository; the Nx project name and the tag prefix `nx release` cuts (`{projectName}@{version}`). e.g. 'bi', 'sales'."
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+          "description": "Repository-relative directory of the project, forward slashes, no leading slash, no trailing slash, no '.' or '..' segments. e.g. 'products/bi'."
+        },
+        "repo": {
+          "type": "string",
+          "description": "OPTIONAL. The former standalone repository this project was imported from (owner/name), kept for provenance and for routing old links. Not used to compute anything."
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace"
+          ],
+          "description": "This project's entity-identifier block -- the same shape and the same rule as the root `identity` of a single-layout manifest (governance/identifier-standard.md). DECLARED, never derived from the path.",
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*$"
+            },
+            "packages": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "node": {
+                  "type": "string"
+                },
+                "python": {
+                  "type": "string"
+                }
+              }
+            },
+            "enforceUsage": {
+              "type": "boolean"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "expert": {
+          "type": "string",
+          "description": "The project's own <project>-expert agent. The repository AUTHORS every project expert (lib/manifest.own_experts), so none of them is ever reconciled from the hub."
+        },
+        "expertMonitors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+          },
+          "description": "Files and directories the project's expert monitors, RELATIVE TO `path` (so 'helm/' means '<path>/helm/'). No leading slash and no '..': a project's expert monitors its own tree."
+        },
+        "runner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "OPTIONAL per-project runner for that project's NON-required product jobs in monorepo-projects.yml (image build, post-deploy-smoke). Required contexts (`ci`, `project-gates`) always go through the fleet's pick-runner chooser (gate-required-checks C3), which resolves FuzeOne/fuze-products to the existing `low-priority-runner` scale set. Omit it to use the root `ci.runner` -- `low-priority-runner` by default -- which is the recommendation (governance/monorepo-mode.md)."
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9._-]+)?$"
+          },
+          "description": "Code owners for this project's path block in the GENERATED CODEOWNERS (`/<path>/ <owners...>`). Omit to inherit the root `owners`. CODEOWNERS is derived from the manifest in monorepo mode -- edit this, not CODEOWNERS."
+        },
+        "class": {
+          "enum": [
+            "oss-public",
+            "commercial-private"
+          ],
+          "description": "Must equal the root `class` and every other project's. Present per project so a manifest merge from a standalone repo carries its posture with it and a mismatch is CAUGHT at the merge, not inherited silently."
+        },
+        "tier": {
+          "enum": [
+            "governance",
+            "infra",
+            "product",
+            "library"
+          ]
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "providesTo": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "portal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "registers": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  }
 }

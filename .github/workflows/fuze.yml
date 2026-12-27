@@ -1,4 +1,4 @@
-# fuze:managed template=fuze.yml baseline=v1 digest=sha256:c9f14cc5e89b7c5b6844e2688bda8f11b13004e3d025a0441295275ec1c93fa6
+# fuze:managed template=fuze.yml baseline=v3 digest=sha256:fe670db73d10b321b555de42f948c6427d7b603bcb3a9f9b2a10aee6b3477b43
 name: Fuze
 
 # THE CANONICAL `@fuze` ENTRYPOINT. Every onboarded repo gets this file, and this is the
@@ -381,10 +381,23 @@ jobs:
       - name: Mint fuze-agent App token (coder identity)
         id: coder_app
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.FUZE_AGENT_APP_ID }}
           private-key: ${{ secrets.FUZE_AGENT_APP_PRIVATE_KEY }}
+          # Least-privilege: scope the minted installation token to exactly what the coder
+          # needs — commit/push (contents), and comment on the PR/issue (pull-requests, issues).
+          # WITHOUT these, the token inherits the fuze-agent App installation's FULL permission
+          # set, which includes `workflows: write`. That is a real escalation path: this job
+          # runs on PR-head content (the agent executes the checked-out branch, and the
+          # SessionStart hook runs PR-head scripts outside the trusted-restore set), so a
+          # workflows:write token would let malicious PR-head content push a workflow that
+          # reads repository secrets. `workflows`, `actions` and `administration` are
+          # deliberately NOT granted here. (fuze-auto-pr.yml already scopes its own mint; this
+          # closes the same gap on the coder mint — izzywdev/FuzeFront#1699 Codex security P1.)
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
       - name: Resolve coding identity (fuze-agent App; GITHUB_TOKEN fallback)
         id: coder
         env:
@@ -521,7 +534,7 @@ jobs:
           claude-args: >-
             --permission-mode bypassPermissions
             --max-turns 60
-            --append-system-prompt "EXPERT-FIRST: begin every task by invoking this repo's <repo>-expert subagent (via Task) to load its architecture/deploy/gotcha context before planning or coding; the expert is named in .fuze/manifest.json under `expert`. Follow governance/routing.md for ownership: refuse work that belongs to another agent and name the correct owner. This runner holds NO cluster credential and NO prod access — never attempt cluster or infrastructure-as-code commands here (they are not installed and there is no credential for them); infra changes are delegated to FuzeInfra via a `@fuze` issue (CLAUDE.baseline.md 1), and cluster READS are self-service via FuzeInfra's cluster-query workflow. End issue replies with DONE: or BLOCKED: so cross-repo monitors can key off it. CROSS-REPO HAND-OFF: if a delegated issue's REMAINING work belongs to another repo, do NOT leave it open here — open (or comment on) an issue in that repo mentioning its `@fuze` with full context and a STATE block, post a closing note here, and CLOSE this issue."
+            --append-system-prompt "EXPERT-FIRST: begin every task by invoking this repo's <repo>-expert subagent (via Task) to load its architecture/deploy/gotcha context before planning or coding; the expert is named in .fuze/manifest.json under `expert`. MONOREPO (`layout: monorepo` in that manifest): experts are PER PROJECT, routed by PATH not by repository — run `python3 scripts/fuze_projects.py owner-of <path>...` on the files the task touches (or the PR's changed files; a `project:<name>` label names the project when no path is given) and invoke each owning project's expert; stay inside the owning project's `projects[].path` unless the task says otherwise. Follow governance/routing.md for ownership: refuse work that belongs to another agent and name the correct owner. This runner holds NO cluster credential and NO prod access — never attempt cluster or infrastructure-as-code commands here (they are not installed and there is no credential for them); infra changes are delegated to FuzeInfra via a `@fuze` issue (CLAUDE.baseline.md 1), and cluster READS are self-service via FuzeInfra's cluster-query workflow. End issue replies with DONE: or BLOCKED: so cross-repo monitors can key off it. CROSS-REPO HAND-OFF: if a delegated issue's REMAINING work belongs to another repo, do NOT leave it open here — open (or comment on) an issue in that repo mentioning its `@fuze` with full context and a STATE block, post a closing note here, and CLOSE this issue."
 
       # DETECT: did the responder actually fail? Two signals — the composite action's own
       # step outcome, and its `conclusion=failure` output (a run can report a failing
