@@ -3,8 +3,9 @@
  *
  * Identity comes from the FuzeFront platform, in this order:
  *
- *   1. Embedded in the FuzeFront shell → the host's `window.__FUZEFRONT__` sentinel.
- *      The shell already authenticated the user; we do not re-authenticate.
+ *   1. Embedded in the FuzeFront shell → the host's federation context and lazy
+ *      token resolver. The shell already authenticated the user; we reuse its
+ *      session without storing the host token in the remote app.
  *   2. Standalone → `GET /api/v1/security/session` with the stored session token.
  *
  * Permissions come from `GET /api/v1/security/authz/permissions` as a single
