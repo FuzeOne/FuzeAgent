@@ -672,6 +672,7 @@ def test_direct_agent_chat_reports_provider_failure_without_fallback(
     assert "no response was generated" in response.json()["detail"].lower()
 
 
+@pytest.mark.api
 def test_custom_chat_thread_send_is_readable_after_reload(
     studio_client: TestClient, monkeypatch
 ):
