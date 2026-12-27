@@ -364,7 +364,9 @@ jobs:
     - name: Build Docker image
       working-directory: services/orchestrator
       run: |
-        docker build -t fuzeagent-orchestrator:test .
+        docker buildx build --load \
+          --build-context runner=../../containers/claude-runner-base \
+          -t fuzeagent-orchestrator:test .
     
     - name: Test Docker image
       run: |
