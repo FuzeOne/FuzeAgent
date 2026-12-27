@@ -261,6 +261,7 @@ export interface SendStudioChatPayload {
   senderName?: string;
   senderRole?: string;
   agentId?: string;
+  agent_id?: string;
   organization_id?: string;
   autoPromoteMemory?: boolean;
 }
@@ -823,6 +824,7 @@ export const studioApi = {
       thread_id: threadId,
       content: payload.content,
       ...(payload.mention_agent_ids ? { mention_agent_ids: payload.mention_agent_ids } : {}),
+      ...(payload.agent_id ? { agent_id: payload.agent_id } : {}),
       ...(payload.organization_id ? { organization_id: payload.organization_id } : {}),
     });
     return res.data;
