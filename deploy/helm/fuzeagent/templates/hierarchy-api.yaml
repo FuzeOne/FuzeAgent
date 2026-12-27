@@ -19,6 +19,14 @@ spec:
         app.kubernetes.io/part-of: fuzeagent
         app.kubernetes.io/component: hierarchy-api
     spec:
+      {{- with .Values.hierarchyApi.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.hierarchyApi.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

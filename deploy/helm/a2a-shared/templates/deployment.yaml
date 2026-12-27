@@ -19,6 +19,18 @@ spec:
         # ConfigMap update alone does not restart the pod.
         checksum/values: {{ include (print $.Template.BasePath "/values-configmap.yaml") . | sha256sum }}
     spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: fuzeinfra.io/pool
+                    operator: In
+                    values: [elastic]
+      tolerations:
+        - key: fuzeinfra.io/elastic
+          operator: Exists
+          effect: PreferNoSchedule
       {{- with .Values.deploy.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
