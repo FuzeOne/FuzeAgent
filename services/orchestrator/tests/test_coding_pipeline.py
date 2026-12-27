@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -44,6 +45,103 @@ def _load_runner_module():
     sys.modules["fuze_code_pr_runner_test"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def test_orchestrator_worker_runner_is_packaged_by_release_image():
+    repo_root = RUNNER_SCRIPT_PATH.parents[2]
+    dockerfile = (repo_root / "services/orchestrator/Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    release_workflow = (repo_root / ".github/workflows/release.yml").read_text(
+        encoding="utf-8"
+    )
+    router_source = (repo_root / "services/orchestrator/coding_pipeline_router.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        "COPY --from=runner /fuze-code-pr-runner.py "
+        "/usr/local/bin/fuze-code-pr-runner.py"
+    ) in dockerfile
+    assert "runner=containers/claude-runner-base" in release_workflow
+    assert 'Path("/usr/local/bin/fuze-code-pr-runner.py")' in router_source
+
+
+def test_container_runner_candidate_handles_flat_orchestrator_package():
+    candidates = coding_pipeline_router._code_pr_runner_candidates(
+        Path("/app/coding_pipeline_router.py")
+    )
+
+    assert candidates[0] == Path("/usr/local/bin/fuze-code-pr-runner.py")
+    assert candidates[1] == Path("/app/fuze-code-pr-runner.py")
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_worker_invokes_repository_pr_runner(monkeypatch):
+    captured = {}
+    updates = []
+
+    class FakeRunnerModule:
+        class CodingRunConfig:
+            def __init__(self, **values):
+                self.__dict__.update(values)
+
+        @staticmethod
+        def run_coding_pipeline(config, on_progress):
+            captured["config"] = config
+            on_progress({"status": "coding", "step": "editing_repository"})
+            return SimpleNamespace(
+                status="pr_opened",
+                branch=config.feature_branch,
+                commit_sha="0123456789abcdef",
+                pr_url="https://github.com/FuzeOne/example/pull/42",
+                pr_number=42,
+                files_changed=["src/app.py"],
+                diff_stat="1 file changed",
+                error=None,
+            )
+
+    async def apply_update(run_id, update):
+        updates.append((run_id, update))
+        return update
+
+    monkeypatch.setattr(
+        coding_pipeline_router,
+        "_load_code_pr_runner_module",
+        lambda: FakeRunnerModule,
+    )
+    monkeypatch.setattr(coding_pipeline_router, "_apply_run_update", apply_update)
+    request = coding_pipeline_router.CodingRunCreateRequest(
+        repo="FuzeOne/example",
+        base_branch="main",
+        title="Add example feature",
+        prompt="Implement the example feature",
+        execution_target="orchestrator-worker",
+        test_command="pytest -q",
+    )
+
+    await coding_pipeline_router._execute_in_orchestrator_worker(
+        run_id="run-worker-integration",
+        req=request,
+        feature_branch="fuzeagent/example-42",
+        creds={
+            "github_token": "github-test-token",
+            "claude_code_oauth_token": "claude-test-token",
+            "anthropic_api_key": "",
+        },
+    )
+
+    config = captured["config"]
+    assert config.target_repo == "FuzeOne/example"
+    assert config.base_branch == "main"
+    assert config.feature_branch == "fuzeagent/example-42"
+    assert config.task_prompt == "Implement the example feature"
+    assert config.test_command == "pytest -q"
+    assert updates[0][1]["step"] == "editing_repository"
+    final_update = updates[-1][1]
+    assert final_update["status"] == "pr_opened"
+    assert final_update["pr_url"] == "https://github.com/FuzeOne/example/pull/42"
+    assert final_update["files_changed"] == ["src/app.py"]
 
 
 @pytest.fixture(autouse=True)

@@ -66,6 +66,8 @@ jobs:
         with:
           context: services/orchestrator
           file: services/orchestrator/Dockerfile
+          build-contexts: |
+            runner=containers/claude-runner-base
           push: true
           tags: |
             ghcr.io/fuzeone/fuzeagent-orchestrator:${{ steps.tag.outputs.sha }}
