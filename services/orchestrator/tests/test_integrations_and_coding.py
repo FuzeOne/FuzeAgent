@@ -146,15 +146,15 @@ def test_decrypt_remains_compatible_with_ciphertext_from_explicit_key(monkeypatc
     from cryptography.fernet import Fernet
 
     seed = "test-studio-encryption-seed-value"
-    legacy_key = base64.urlsafe_b64encode(
-        hashlib.sha256(seed.encode("utf-8")).digest()
-    )
-    legacy_ciphertext = Fernet(legacy_key).encrypt(b"existing-test-secret").decode(
-        "ascii"
+    legacy_key = base64.urlsafe_b64encode(hashlib.sha256(seed.encode("utf-8")).digest())
+    legacy_ciphertext = (
+        Fernet(legacy_key).encrypt(b"existing-test-secret").decode("ascii")
     )
     monkeypatch.setenv("ENCRYPTION_KEY", seed)
 
-    assert integrations_store.decrypt_secret(legacy_ciphertext) == "existing-test-secret"
+    assert (
+        integrations_store.decrypt_secret(legacy_ciphertext) == "existing-test-secret"
+    )
 
 
 def test_store_never_stores_or_returns_plaintext():
