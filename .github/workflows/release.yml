@@ -20,6 +20,11 @@ on:
       - 'agent-templates/contracts/a2a/**'
       - 'containers/**'
       - '.github/workflows/release.yml'
+      # Production values are GitOps input, not image build input. In particular,
+      # the release job itself updates these two files; excluding them prevents
+      # its merged tag-bump PR from recursively starting another image release.
+      - '!deploy/helm/fuzeagent/values-prod.yaml'
+      - '!deploy/helm/a2a-shared/values-prod.yaml'
 
 concurrency:
   group: release
