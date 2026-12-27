@@ -127,7 +127,7 @@ deploy:
   replicas: 1
   # Private GHCR pull secret (sealed; name must match the SealedSecret exactly).
   imagePullSecrets:
-    - name: ghcr-pull
+    - name: ghcr-pull-fuzeone
   resources:
     # Bumped for multi-tenant serving under cluster strain: more memory headroom (repo
     # clones + Managed-Agents + serving several tenant cards) + CPU burst so /healthz
