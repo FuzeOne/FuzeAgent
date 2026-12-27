@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   Loader2,
   Maximize2,
+  Menu,
   MessageSquare,
   Network,
   PanelRightClose,
@@ -794,6 +795,8 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
   const [viewMode, setViewMode] = useState<'focused' | 'split-grid'>('focused');
   const [searchQuery, setSearchQuery] = useState('');
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [threadDrawerOpen, setThreadDrawerOpen] = useState(false);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [wsStatus, setWsStatus] = useState<'live' | 'local'>('local');
 
   const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>(() =>
@@ -1923,7 +1926,8 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
 
   return (
     <div
-      className="fa-card"
+      className="fa-card fa-chat-studio"
+      data-view-mode={viewMode}
       style={{
         height: 'calc(100vh - 120px)',
         minHeight: '620px',
@@ -1934,10 +1938,27 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
         background: 'var(--fa-bg-shell)',
       }}
     >
+      {threadDrawerOpen && (
+        <button
+          type="button"
+          className="fa-chat-mobile-backdrop"
+          aria-label="Close conversation threads"
+          onClick={() => setThreadDrawerOpen(false)}
+        />
+      )}
+      {mobileInspectorOpen && (
+        <button
+          type="button"
+          className="fa-chat-mobile-backdrop"
+          aria-label="Close context inspector"
+          onClick={() => setMobileInspectorOpen(false)}
+        />
+      )}
       {/* ============================================================
           COLUMN 1: LEFT THREAD & CHANNEL SIDEBAR (272px)
           ============================================================ */}
       <aside
+        className={`fa-chat-thread-drawer ${threadDrawerOpen ? 'open' : ''}`}
         style={{
           width: '272px',
           flexShrink: 0,
@@ -2023,6 +2044,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 type="button"
                 onClick={() => {
                   setActiveThreadId(ORCHESTRATOR_THREAD_ID);
+                  setThreadDrawerOpen(false);
                   if (viewMode === 'split-grid') setViewMode('focused');
                 }}
                 style={{
@@ -2115,13 +2137,17 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 return (
                   <div
                     key={agent.id}
-                    onClick={() => setActiveThreadId(agent.id)}
+                    onClick={() => {
+                      setActiveThreadId(agent.id);
+                      setThreadDrawerOpen(false);
+                    }}
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         setActiveThreadId(agent.id);
+                        setThreadDrawerOpen(false);
                       }
                     }}
                     style={{
@@ -2344,6 +2370,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
           COLUMN 2: CENTER CHAT CANVAS (FOCUSED OR 2x2 SPLIT GRID)
           ============================================================ */}
       <main
+        className="fa-chat-canvas"
         style={{
           flex: 1,
           minWidth: 0,
@@ -2404,6 +2431,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
             </div>
 
             <div
+              className="fa-chat-split-grid"
               style={{
                 flex: 1,
                 minHeight: 0,
@@ -2652,7 +2680,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexShrink: 0 }}>
                 <button
                   type="button"
-                  className="fa-btn fa-btn-sm"
+                  className="fa-btn fa-btn-sm fa-chat-desktop-action"
                   onClick={handleClearThread}
                   disabled={isClearingThread || activeMessages.length === 0}
                   title="Clear thread messages"
@@ -2662,7 +2690,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 </button>
                 <button
                   type="button"
-                  className="fa-btn fa-btn-sm"
+                  className="fa-btn fa-btn-sm fa-chat-desktop-action fa-chat-split-grid-option"
                   onClick={() => setViewMode('split-grid')}
                 >
                   <LayoutGrid size={13} />
@@ -2671,7 +2699,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 {activeAgent ? (
                   <button
                     type="button"
-                    className="fa-btn fa-btn-sm fa-btn-accent"
+                    className="fa-btn fa-btn-sm fa-btn-accent fa-chat-desktop-action"
                     onClick={() => onConfigureAgentEnv?.(activeAgent.id)}
                   >
                     <Sliders size={13} />
@@ -2689,17 +2717,52 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
                 )}
                 <button
                   type="button"
-                  className="fa-btn fa-btn-sm"
-                  onClick={() => setInspectorOpen((v) => !v)}
-                  title={inspectorOpen ? 'Hide Inspector' : 'Show Inspector'}
+                  className="fa-btn fa-btn-sm fa-chat-desktop-action"
+                  onClick={() => {
+                    if (window.matchMedia('(max-width: 768px)').matches) {
+                      setMobileInspectorOpen((v) => !v);
+                      setThreadDrawerOpen(false);
+                    } else {
+                      setInspectorOpen((v) => !v);
+                    }
+                  }}
+                  title={mobileInspectorOpen ? 'Hide Inspector' : 'Show Inspector'}
+                  aria-label="Toggle context inspector"
                 >
-                  {inspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                  {mobileInspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                </button>
+                <button
+                  type="button"
+                  className="fa-btn fa-btn-sm fa-chat-mobile-only"
+                  onClick={() => {
+                    setThreadDrawerOpen(true);
+                    setMobileInspectorOpen(false);
+                  }}
+                  aria-label="Show conversation threads"
+                  aria-expanded={threadDrawerOpen}
+                >
+                  <Menu size={14} />
+                  Threads
+                </button>
+                <button
+                  type="button"
+                  className="fa-btn fa-btn-sm fa-chat-mobile-only"
+                  onClick={() => {
+                    setInspectorOpen(true);
+                    setMobileInspectorOpen((v) => !v);
+                    setThreadDrawerOpen(false);
+                  }}
+                  aria-label={mobileInspectorOpen ? 'Hide context inspector' : 'Show context inspector'}
+                  aria-expanded={mobileInspectorOpen}
+                >
+                  {mobileInspectorOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
                 </button>
               </div>
             </header>
 
             {/* Streaming Message Timeline */}
             <div
+              className="fa-chat-message-feed"
               style={{
                 flex: 1,
                 overflowY: 'auto',
@@ -2739,6 +2802,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
 
             {/* Modern Command Composer */}
             <div
+              className="fa-chat-composer"
               style={{
                 borderTop: '1px solid var(--fa-border)',
                 background: 'var(--fa-bg-shell)',
@@ -2891,6 +2955,7 @@ export const OrchestratorChatStudio: React.FC<OrchestratorChatStudioProps> = ({
           ============================================================ */}
       {inspectorOpen && (
         <aside
+          className={`fa-chat-inspector ${mobileInspectorOpen ? 'mobile-open' : ''}`}
           style={{
             width: '296px',
             flexShrink: 0,
