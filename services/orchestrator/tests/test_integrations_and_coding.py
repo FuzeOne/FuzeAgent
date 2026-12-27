@@ -119,6 +119,44 @@ def test_fernet_round_trip_and_masking():
     assert integrations_store.mask_secret("") == ""
 
 
+def test_encryption_fails_closed_without_explicit_encryption_key(monkeypatch):
+    monkeypatch.delenv("ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("FUZE_ENCRYPTION_KEY", raising=False)
+    # JWT signing configuration must not silently become a storage key.
+    monkeypatch.setenv("JWT_SECRET", "jwt-only-test-secret")
+
+    with pytest.raises(RuntimeError, match="encryption key is not configured"):
+        integrations_store.encrypt_secret("test-secret")
+
+    with pytest.raises(RuntimeError, match="encryption key is not configured"):
+        integrations_store.decrypt_secret("not-fernet-ciphertext")
+
+
+def test_decrypt_secret_rejects_invalid_ciphertext():
+    from cryptography.fernet import InvalidToken
+
+    with pytest.raises(InvalidToken):
+        integrations_store.decrypt_secret("not-fernet-ciphertext")
+
+
+def test_decrypt_remains_compatible_with_ciphertext_from_explicit_key(monkeypatch):
+    import base64
+    import hashlib
+
+    from cryptography.fernet import Fernet
+
+    seed = "test-studio-encryption-seed-value"
+    legacy_key = base64.urlsafe_b64encode(
+        hashlib.sha256(seed.encode("utf-8")).digest()
+    )
+    legacy_ciphertext = Fernet(legacy_key).encrypt(b"existing-test-secret").decode(
+        "ascii"
+    )
+    monkeypatch.setenv("ENCRYPTION_KEY", seed)
+
+    assert integrations_store.decrypt_secret(legacy_ciphertext) == "existing-test-secret"
+
+
 def test_store_never_stores_or_returns_plaintext():
     summary = asyncio.run(
         integrations_store.save_integration(
