@@ -389,6 +389,32 @@ class DatabaseManager:
             )
 
     @staticmethod
+    async def update_agent(
+        agent_id: str,
+        name: str,
+        role: str,
+        agent_type: str,
+        config: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Persist editable agent details and return the refreshed record."""
+        async with get_db_connection() as conn:
+            row = await conn.fetchrow(
+                """
+                UPDATE agents
+                SET name = $1, role = $2, type = $3, config = $4,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = $5
+                RETURNING *
+                """,
+                name,
+                role,
+                agent_type,
+                config,
+                agent_id,
+            )
+            return dict(row) if row else None
+
+    @staticmethod
     async def insert_task(
         title: str, description: str, assigned_to: str = None, created_by: str = None
     ) -> str:
