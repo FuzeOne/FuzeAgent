@@ -14,6 +14,7 @@ surfacing when a user uploads a document.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -123,3 +124,11 @@ def test_knowledge_manager_imports_pypdf_not_pypdf2():
     """Guards the migration itself: the module must import the maintained ``pypdf``
     package, never the abandoned ``PyPDF2`` (PYSEC-2026-1835, no fix release)."""
     assert km.pypdf.__name__ == "pypdf"
+
+
+def test_pypdf_security_fix_version_is_installed():
+    """Keep the deployed reader at or above the security-fixed 7.2 release."""
+    match = re.match(r"^(\d+)\.(\d+)", km.pypdf.__version__)
+
+    assert match is not None
+    assert tuple(map(int, match.groups())) >= (7, 2)
