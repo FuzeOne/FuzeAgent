@@ -68,6 +68,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Self-change guardrails (design approval signature + PR path)
+        if: hashFiles('scripts/self_change_guardrails.py') != ''
+        run: python3 scripts/self_change_guardrails.py
       - uses: actions/setup-node@v7
         with: { node-version: '20' }
       - name: Build (adaptive, report-only)
