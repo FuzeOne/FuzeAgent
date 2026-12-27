@@ -21,6 +21,7 @@ import {
   getPermissions,
   getSession,
   getToken,
+  hostedIdentity,
   logout,
   setToken,
   socialStartUrl,
@@ -37,6 +38,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 beforeEach(() => {
   window.localStorage.clear()
   delete (window as unknown as Record<string, unknown>).__FUZEFRONT__
+  delete (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__
 })
 
 afterEach(() => {
@@ -65,6 +67,32 @@ describe('token storage', () => {
       token: 'shell-token',
     }
     expect(getToken()).toBe('shell-token')
+  })
+
+  it('uses FuzeFront’s lazy module-federation token resolver', () => {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, 'standalone-token')
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      getAccessToken: () => 'host-resolved-token',
+    }
+
+    expect(getToken()).toBe('host-resolved-token')
+    expect(authHeader()).toEqual({ Authorization: 'Bearer host-resolved-token' })
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('standalone-token')
+  })
+
+  it('resolves hosted identity from the FuzeFront federation context', () => {
+    ;(window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      user: { id: 'user-1', email: 'operator@example.test', roles: ['operator'] },
+      session: { tenantId: 'tenant-1' },
+    }
+
+    expect(hostedIdentity()).toEqual({
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      roles: ['operator'],
+      email: 'operator@example.test',
+      authMode: 'federated-jwks',
+    })
   })
 
   it('falls back to its own stored token when standalone', () => {

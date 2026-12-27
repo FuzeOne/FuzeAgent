@@ -58,13 +58,45 @@ export class SecurityError extends Error {
 // Token storage
 // ---------------------------------------------------------------------------
 //
-// When FuzeAgent runs INSIDE the FuzeFront shell the host owns the session and
-// exposes it on `window.__FUZEFRONT__`; we read it and never write it. Standalone,
-// we hold the token ourselves after a `/session/exchange`.
+// When FuzeAgent runs inside the FuzeFront shell, the host owns the session and
+// exposes a lazy token resolver on `window.__FRONTFUSE_CONTEXT__`; we read it
+// without persisting the token. Standalone, we hold the token ourselves after a
+// `/session/exchange`.
 
 interface FuzeFrontSentinel {
+  getContext?: () => {
+    user?: {
+      id?: string
+      userId?: string
+      email?: string
+      tenantId?: string | null
+      roles?: string[]
+    } | null
+    tenantId?: string | null
+    activeOrganization?: { id?: string } | null
+  }
   token?: string
-  user?: { userId?: string; email?: string; tenantId?: string | null; roles?: string[] }
+  user?: {
+    id?: string
+    userId?: string
+    email?: string
+    tenantId?: string | null
+    roles?: string[]
+  }
+}
+
+interface FuzeFrontRuntimeContext {
+  /** Host-owned, lazy token resolver. The shell never exposes the token itself. */
+  getAccessToken?: () => string | null | undefined
+  user?: {
+    id?: string
+    userId?: string
+    email?: string
+    tenantId?: string | null
+    roles?: string[]
+  } | null
+  session?: { tenantId?: string | null } | null
+  activeOrganization?: { id?: string } | null
 }
 
 function sentinel(): FuzeFrontSentinel | undefined {
@@ -74,8 +106,23 @@ function sentinel(): FuzeFrontSentinel | undefined {
     | undefined
 }
 
+function runtimeContext(): FuzeFrontRuntimeContext | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as unknown as Record<string, unknown>)
+    .__FRONTFUSE_CONTEXT__ as FuzeFrontRuntimeContext | undefined
+}
+
 export function getToken(): string | null {
-  const hosted = sentinel()?.token
+  // The current FuzeFront module-federation contract provides a resolver on
+  // __FRONTFUSE_CONTEXT__, not a raw token on __FUZEFRONT__. Keep the legacy
+  // token property as a compatibility fallback for older shells.
+  let hosted: string | null | undefined
+  try {
+    hosted = runtimeContext()?.getAccessToken?.()
+  } catch {
+    hosted = undefined
+  }
+  hosted ||= sentinel()?.token
   if (hosted) return hosted
   if (typeof window === 'undefined') return null
   try {
@@ -284,13 +331,28 @@ export async function getPermissions(
 
 /** Identity exposed by the FuzeFront shell, when FuzeAgent is running embedded. */
 export function hostedIdentity(): Identity | null {
-  const user = sentinel()?.user
-  if (!user?.userId) return null
+  const bridge = sentinel()
+  const context = runtimeContext()
+  let snapshot: ReturnType<NonNullable<FuzeFrontSentinel['getContext']>> | undefined
+  try {
+    snapshot = bridge?.getContext?.()
+  } catch {
+    snapshot = undefined
+  }
+  const user = context?.user ?? snapshot?.user ?? bridge?.user
+  const userId = user?.userId ?? user?.id
+  if (!userId) return null
   return {
-    userId: user.userId,
-    tenantId: user.tenantId ?? null,
-    roles: user.roles ?? [],
-    email: user.email,
+    userId,
+    tenantId:
+      user?.tenantId ??
+      context?.session?.tenantId ??
+      context?.activeOrganization?.id ??
+      snapshot?.tenantId ??
+      snapshot?.activeOrganization?.id ??
+      null,
+    roles: user?.roles ?? [],
+    email: user?.email,
     authMode: 'federated-jwks',
   }
 }
