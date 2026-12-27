@@ -95,7 +95,7 @@ interface FuzeFrontRuntimeContext {
     tenantId?: string | null
     roles?: string[]
   } | null
-  session?: { tenantId?: string | null } | null
+  session?: { userId?: string; tenantId?: string | null } | null
   activeOrganization?: { id?: string } | null
 }
 
@@ -113,18 +113,38 @@ function runtimeContext(): FuzeFrontRuntimeContext | undefined {
 }
 
 export function getToken(): string | null {
-  // The current FuzeFront module-federation contract provides a resolver on
-  // __FRONTFUSE_CONTEXT__, not a raw token on __FUZEFRONT__. Keep the legacy
-  // token property as a compatibility fallback for older shells.
-  let hosted: string | null | undefined
-  try {
-    hosted = runtimeContext()?.getAccessToken?.()
-  } catch {
-    hosted = undefined
-  }
-  hosted ||= sentinel()?.token
-  if (hosted) return hosted
   if (typeof window === 'undefined') return null
+
+  let context: FuzeFrontRuntimeContext | undefined
+  try {
+    context = runtimeContext()
+  } catch {
+    // If the host context cannot be read, do not fall back to a possibly stale
+    // standalone token in the shared origin's localStorage.
+    return null
+  }
+
+  // Presence of the current host context claims token ownership even when the
+  // resolver is missing, returns null, or throws. In all three cases fail
+  // closed; never substitute a localStorage or legacy bridge token.
+  if (context != null) {
+    try {
+      const hosted = context.getAccessToken?.()
+      return typeof hosted === 'string' && hosted.length > 0 ? hosted : null
+    } catch {
+      return null
+    }
+  }
+
+  const bridge = sentinel()
+  // Older host shells exposed a raw token. Preserve that compatibility only
+  // when the current federation context is absent.
+  if (bridge?.token) return bridge.token
+
+  const platformMode =
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_PLATFORM__ === true
+  if (bridge != null || platformMode) return null
+
   try {
     return window.localStorage.getItem(TOKEN_STORAGE_KEY)
   } catch {
@@ -339,14 +359,16 @@ export function hostedIdentity(): Identity | null {
   } catch {
     snapshot = undefined
   }
-  const user = context?.user ?? snapshot?.user ?? bridge?.user
-  const userId = user?.userId ?? user?.id
+  // An explicit null user in the current federation context means signed out;
+  // do not resurrect identity from a stale bridge snapshot during a switch.
+  const user = context != null ? context.user ?? undefined : snapshot?.user ?? bridge?.user
+  const userId = context?.session?.userId ?? user?.userId ?? user?.id
   if (!userId) return null
   return {
     userId,
     tenantId:
-      user?.tenantId ??
       context?.session?.tenantId ??
+      user?.tenantId ??
       context?.activeOrganization?.id ??
       snapshot?.tenantId ??
       snapshot?.activeOrganization?.id ??
