@@ -67,3 +67,21 @@ def test_rejects_python_object_tags_in_frontmatter():
 
     with pytest.raises(InvalidSkillDocument, match="invalid YAML"):
         parse_document(source)
+
+
+def test_rejects_cyclic_yaml_aliases():
+    source = "---\nname: Example\nloop: &loop [*loop]\n---\nBody\n"
+
+    with pytest.raises(InvalidSkillDocument, match="cyclic YAML aliases"):
+        parse_document(source)
+
+
+def test_bounds_expansion_of_shared_yaml_aliases():
+    lines = ["---", "name: Example", "value0: &value0 [leaf]"]
+    lines.extend(
+        f"value{index}: &value{index} [*value{index - 1}, *value{index - 1}]"
+        for index in range(1, 18)
+    )
+
+    with pytest.raises(InvalidSkillDocument, match="too many aliased values"):
+        parse_document("\n".join([*lines, "---", "Body", ""]))

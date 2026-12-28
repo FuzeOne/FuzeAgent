@@ -20,6 +20,8 @@ _GUIDED_KEYS = (
     "icon",
     "custom_fields",
 )
+_MAX_FRONTMATTER_DEPTH = 100
+_MAX_FRONTMATTER_NODES = 20_000
 
 
 class InvalidSkillDocument(ValueError):
@@ -34,7 +36,7 @@ def parse_document(document: str) -> tuple[dict[str, Any], str]:
         raise InvalidSkillDocument("document must start with YAML frontmatter")
     try:
         metadata = _normalize_yaml_dates(yaml.safe_load(match.group(1)))
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, RecursionError) as exc:
         raise InvalidSkillDocument("frontmatter contains invalid YAML") from exc
     if not isinstance(metadata, dict):
         raise InvalidSkillDocument("frontmatter must be a mapping")
@@ -67,15 +69,34 @@ def parse_document(document: str) -> tuple[dict[str, Any], str]:
 
 def _normalize_yaml_dates(value: Any) -> Any:
     """Keep safe-loaded YAML timestamps JSON-safe and stable as ISO strings."""
+    state = {"active": set(), "nodes": 0}
+    return _normalize_yaml_value(value, state, 0)
+
+
+def _normalize_yaml_value(value: Any, state: dict[str, Any], depth: int) -> Any:
+    state["nodes"] += 1
+    if state["nodes"] > _MAX_FRONTMATTER_NODES:
+        raise InvalidSkillDocument("frontmatter contains too many aliased values")
+    if depth > _MAX_FRONTMATTER_DEPTH:
+        raise InvalidSkillDocument("frontmatter nesting is too deep")
     if isinstance(value, (datetime, date)):
         return value.isoformat()
-    if isinstance(value, dict):
-        return {
-            _normalize_yaml_dates(key): _normalize_yaml_dates(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_normalize_yaml_dates(item) for item in value]
+    if isinstance(value, (dict, list)):
+        identity = id(value)
+        if identity in state["active"]:
+            raise InvalidSkillDocument("cyclic YAML aliases are not supported")
+        state["active"].add(identity)
+        try:
+            if isinstance(value, dict):
+                return {
+                    _normalize_yaml_value(key, state, depth + 1): _normalize_yaml_value(
+                        item, state, depth + 1
+                    )
+                    for key, item in value.items()
+                }
+            return [_normalize_yaml_value(item, state, depth + 1) for item in value]
+        finally:
+            state["active"].remove(identity)
     return value
 
 
