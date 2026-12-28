@@ -14,10 +14,11 @@ imagePullSecrets:
 imageRegistry:
   secretName: harbor-registry-creds
 
+# Image tags in this release were built from FuzeAgent source e92b8eebb739.
 orchestrator:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-orchestrator
-    tag: 8cd4913235df
+    tag: e92b8eebb739
   # First-light guardrails (also the chart default; pinned here for clarity).
   execution:
     autonomous: true
@@ -45,17 +46,17 @@ orchestrator:
 hierarchyApi:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-hierarchy-api
-    tag: 8cd4913235df
+    tag: e92b8eebb739
 
 ui:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-ui
-    tag: 8cd4913235df
+    tag: e92b8eebb739
 
 mcpServer:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-mcp-server
-    tag: 8cd4913235df
+    tag: e92b8eebb739
 
 # Admin console — host sits under the *.prod.fuzefront.com wildcard, which is
 # already behind Cloudflare Access email-OTP + routed through the CF tunnel to
