@@ -11,7 +11,7 @@ import {
   EmptyState,
 } from '../components';
 import { useStudioState } from '../hooks/useStudioState';
-import { studioApi, studioHttp } from '../../services/studioApi';
+import { studioApi, studioHttp, type StudioTaskRecord } from '../../services/studioApi';
 import {
   DEFAULT_HUMAN_COUNTERPARTS,
   DEFAULT_SQUADS,
@@ -235,7 +235,7 @@ describe('studioApi Contract Alignment & useStudioState Hook', () => {
     const { result } = renderHook(() => useStudioState('org_default'));
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    let task;
+    let task: StudioTaskRecord | undefined;
     await act(async () => {
       task = await result.current.dispatchTask({
         title: 'Synthetic team task',
@@ -283,7 +283,7 @@ describe('studioApi Contract Alignment & useStudioState Hook', () => {
     const { result } = renderHook(() => useStudioState('org_default'));
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    let task;
+    let task: StudioTaskRecord | undefined;
     await act(async () => {
       task = await result.current.dispatchTask({
         title: persistedTask.title,
