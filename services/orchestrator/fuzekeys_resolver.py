@@ -152,22 +152,20 @@ class FuzeKeysResolver:
             async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.put(url, headers=headers, json=payload)
             if 200 <= resp.status_code < 300:
-                logger.debug("Stored user secret in FuzeKeys vault (%s)", secret_ref)
+                logger.debug("Stored user credential in FuzeKeys vault")
                 return {
                     "stored_in_fuzekeys": True,
                     "secret_ref": secret_ref,
                     "user_email": normalized_email,
                 }
             logger.warning(
-                "FuzeKeys store_user_secret returned HTTP %s for %s; falling back to integrations_vault",
+                "FuzeKeys store_user_secret returned HTTP %s; falling back to integrations_vault",
                 resp.status_code,
-                secret_ref,
             )
         except Exception as exc:
             logger.warning(
-                "FuzeKeys store_user_secret unreachable (%s) for %s; falling back to integrations_vault",
+                "FuzeKeys store_user_secret unreachable (%s); falling back to integrations_vault",
                 type(exc).__name__,
-                secret_ref,
             )
 
         return {
@@ -206,15 +204,12 @@ class FuzeKeysResolver:
                     val = data.get("value") or data.get("secret") or data.get("data")
                     if val:
                         _LAST_RESOLUTION_SOURCE.set("fuzekeys")
-                        logger.debug(
-                            "Resolved user secret from FuzeKeys vault (%s)", target_ref
-                        )
+                        logger.debug("Resolved user credential from FuzeKeys vault")
                         return str(val)
         except Exception as exc:
             logger.warning(
-                "FuzeKeys user secret lookup failed (%s) for %s",
+                "FuzeKeys user credential lookup failed (%s)",
                 type(exc).__name__,
-                target_ref,
             )
 
         # 2. Fallback to encrypted Studio Integrations vault (or cluster env via integrations_store)
