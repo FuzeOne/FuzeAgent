@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import quote, urlencode
 
 import httpx
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -25,6 +25,11 @@ try:
     from . import integrations_store
 except ImportError:
     import integrations_store
+
+try:
+    from .fuzekeys_resolver import fuzekeys_resolver
+except ImportError:
+    from fuzekeys_resolver import fuzekeys_resolver
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +87,8 @@ class ClaudeConnectRequest(BaseModel):
     model: str = Field(default=integrations_store.DEFAULT_CLAUDE_MODEL)
     organization_id: str = Field(default=integrations_store.DEFAULT_ORG_ID)
     verify: bool = True
+    user_email: Optional[str] = None
+    store_in_fuzekeys: bool = True
 
 
 class ClaudeTestRequest(BaseModel):
@@ -594,7 +601,10 @@ async def list_github_repos(
 
 
 @router.post("/claude/connect")
-async def connect_claude(payload: ClaudeConnectRequest) -> Dict[str, Any]:
+async def connect_claude(
+    payload: ClaudeConnectRequest,
+    x_user_email: Optional[str] = Header(default=None, alias="X-User-Email"),
+) -> Dict[str, Any]:
     """Validate and store an encrypted Claude API Key or Claude OAuth token."""
     token = payload.token.strip()
     if len(token) < 16:
@@ -671,18 +681,56 @@ async def connect_claude(payload: ClaudeConnectRequest) -> Dict[str, Any]:
                 verification_note = "Claude OAuth token stored for Claude Code SDK"
 
     model = (payload.model or integrations_store.DEFAULT_CLAUDE_MODEL).strip()
-    metadata = {
-        "model": model or integrations_store.DEFAULT_CLAUDE_MODEL,
+    effective_model = model or integrations_store.DEFAULT_CLAUDE_MODEL
+    effective_user_email = (
+        (payload.user_email or x_user_email or "").strip().lower() or None
+    )
+
+    fuzekeys_secret_ref: Optional[str] = None
+    fuzekeys_synced = False
+    if payload.store_in_fuzekeys and effective_user_email:
+        secret_name = (
+            "claude-oauth-token"
+            if (auth_mode == "oauth_token" or token.startswith("sk-ant-oat"))
+            else "anthropic-api-key"
+        )
+        try:
+            fk_result = await fuzekeys_resolver.store_user_secret(
+                user_email=effective_user_email,
+                secret_name=secret_name,
+                secret_value=token,
+                org_id=payload.organization_id,
+                metadata={
+                    "provider": "claude",
+                    "auth_mode": auth_mode,
+                    "model": effective_model,
+                },
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        fuzekeys_secret_ref = fk_result.get("secret_ref")
+        fuzekeys_synced = bool(fk_result.get("stored_in_fuzekeys"))
+
+    metadata: Dict[str, Any] = {
+        "model": effective_model,
         "verified": verified,
         "verification_note": verification_note,
+        "user_email": effective_user_email,
+        "fuzekeys_secret_ref": fuzekeys_secret_ref,
+        "fuzekeys_synced": fuzekeys_synced,
     }
-    return await integrations_store.save_integration(
+    saved = await integrations_store.save_integration(
         organization_id=payload.organization_id,
         provider="claude",
         auth_mode=auth_mode,
         secret_value=token,
         metadata=metadata,
     )
+    saved["user_email"] = effective_user_email
+    saved["fuzekeys_secret_ref"] = fuzekeys_secret_ref
+    saved["fuzekeys_synced"] = fuzekeys_synced
+    return saved
 
 
 @router.post("/claude/test")

@@ -23,6 +23,7 @@ import {
   PanelLeftOpen,
   Sparkles,
   GitPullRequest,
+  FolderGit2,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
 import TasksView from './components/TasksView';
@@ -40,6 +41,7 @@ import {
   OrchestratorChatStudio,
   AgentEnvSetupStudio,
   IntegrationsAndCodingStudio,
+  ProjectsWorkspace,
   AgentPersonaAvatarStudio,
   CommandPalette,
   ToastBanner,
@@ -49,6 +51,7 @@ import type {
   HumanCounterpart,
   AgentEnvConfiguration,
   StudioNavSection,
+  StudioProject,
 } from './fuzeagent-ui';
 import type { Agent, Task, AgentTemplate, Organization, Team } from './types';
 
@@ -69,6 +72,11 @@ const NAV_META: Record<
   agents: {
     title: 'Agents Fleet',
     subtitle: 'Grid cards for active AI agents, paired human leads & sandbox telemetry',
+    group: 'Command',
+  },
+  projects: {
+    title: 'Projects',
+    subtitle: 'Onboard GitHub repositories, dedicated teams, coding agents & FuzeKeys identities',
     group: 'Command',
   },
   coding: {
@@ -128,6 +136,7 @@ function FuzeAgentDashboard() {
     humans,
     agents: studioAgents,
     tasks: studioTasks,
+    projects,
     backendConnected,
     syncing: studioSyncing,
     toast: studioToast,
@@ -139,10 +148,13 @@ function FuzeAgentDashboard() {
     validateAgentEnv,
     applyAgentSandbox,
     dispatchTask,
+    bootstrapRepoProject,
+    deleteProject,
   } = useStudioState(currentOrganization?.id || 'org_default');
 
   // Navigation & Deep-Link State
   const [activeSection, setActiveSection] = useState<StudioNavSection>('org-chart');
+  const [prefillProject, setPrefillProject] = useState<StudioProject | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -195,14 +207,15 @@ function FuzeAgentDashboard() {
         { id: 'org-chart', label: 'Org Chart', icon: '🕸️', order: 1 },
         { id: 'chat', label: 'Orchestrator & Chat', icon: '💬', order: 2 },
         { id: 'agents', label: 'Agents Fleet', icon: '🤖', order: 3 },
-        { id: 'coding', label: 'GitHub & PR Studio', icon: '🚀', order: 4 },
-        { id: 'templates', label: 'Templates & Images', icon: '📦', order: 5 },
-        { id: 'env-setup', label: 'Agent Env Setup', icon: '⚙️', order: 6 },
-        { id: 'brains', label: 'Brains & Memory', icon: '🧠', order: 7 },
-        { id: 'personas', label: 'Persona Studio', icon: '🎨', order: 8 },
-        { id: 'tasks', label: 'Tasks', icon: '📋', order: 9 },
-        { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 10 },
-        { id: 'escalations', label: 'Escalations', icon: '⚡', order: 11 },
+        { id: 'projects', label: 'Projects', icon: '📁', order: 4 },
+        { id: 'coding', label: 'GitHub & PR Studio', icon: '🚀', order: 5 },
+        { id: 'templates', label: 'Templates & Images', icon: '📦', order: 6 },
+        { id: 'env-setup', label: 'Agent Env Setup', icon: '⚙️', order: 7 },
+        { id: 'brains', label: 'Brains & Memory', icon: '🧠', order: 8 },
+        { id: 'personas', label: 'Persona Studio', icon: '🎨', order: 9 },
+        { id: 'tasks', label: 'Tasks', icon: '📋', order: 10 },
+        { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 11 },
+        { id: 'escalations', label: 'Escalations', icon: '⚡', order: 12 },
       ]);
     }
 
@@ -340,6 +353,11 @@ function FuzeAgentDashboard() {
     setActiveSection('org-chart');
   }, []);
 
+  const handleLaunchProjectPr = useCallback((project: StudioProject) => {
+    setPrefillProject(project);
+    setActiveSection('coding');
+  }, []);
+
   const handleSaveAgentEnv = useCallback(
     (
       agentId: string,
@@ -444,6 +462,12 @@ function FuzeAgentDashboard() {
           label: 'Agents Fleet',
           icon: <Bot size={16} />,
           badge: String(studioAgents.length),
+        },
+        {
+          id: 'projects',
+          label: 'Projects',
+          icon: <FolderGit2 size={16} />,
+          badge: String(projects.length),
         },
         {
           id: 'coding',
@@ -822,10 +846,24 @@ function FuzeAgentDashboard() {
             />
           )}
 
+          {activeSection === 'projects' && (
+            <ProjectsWorkspace
+              projects={projects}
+              squads={squads}
+              agents={studioAgents}
+              organizationId={currentOrganization?.id || 'org_default'}
+              onBootstrapRepoProject={bootstrapRepoProject}
+              onDeleteProject={deleteProject}
+              onLaunchProjectPr={handleLaunchProjectPr}
+              onConfigureAgentEnv={handleConfigureAgentEnv}
+            />
+          )}
+
           {activeSection === 'coding' && (
             <IntegrationsAndCodingStudio
               agents={studioAgents}
               organizationId={currentOrganization?.id || 'org_default'}
+              prefillProject={prefillProject}
             />
           )}
 
