@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { API_URL, WS_URL_BASE } from '../../config/env'
+import { authHeader } from '../../lib/security/client'
 import { Link, useParams } from 'react-router-dom'
 
 interface Agent {
@@ -120,6 +121,8 @@ export function AgentDetailsPage() {
   const [isAgentTyping, setIsAgentTyping] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [editedAgent, setEditedAgent] = useState<Agent | null>(null)
+  const [isSavingAgent, setIsSavingAgent] = useState(false)
+  const [saveAgentError, setSaveAgentError] = useState<string | null>(null)
 
   const handleStartEdit = () => {
     setIsEditing(true)
@@ -131,10 +134,31 @@ export function AgentDetailsPage() {
     setEditedAgent(agent ? {...agent} : null)
   }
 
-  const handleSaveEdit = () => {
-    if (editedAgent) {
-      setAgent(editedAgent)
+  const handleSaveEdit = async () => {
+    if (!editedAgent || !agentId || isSavingAgent) return
+    setIsSavingAgent(true)
+    setSaveAgentError(null)
+    try {
+      const response = await fetch(`${API_URL}/agents/${agentId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
+        body: JSON.stringify({
+          name: editedAgent.name,
+          role: editedAgent.role,
+          type: editedAgent.type,
+          config: editedAgent.config,
+        }),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const savedAgent = await response.json()
+      setAgent(savedAgent)
+      setEditedAgent(savedAgent)
       setIsEditing(false)
+    } catch (error) {
+      console.error('Failed to save agent configuration:', error)
+      setSaveAgentError('Could not save agent settings. Your changes are still here; try again.')
+    } finally {
+      setIsSavingAgent(false)
     }
   }
 
@@ -1265,6 +1289,7 @@ export function AgentDetailsPage() {
                       </button>
                       <button
                         onClick={handleSaveEdit}
+                        disabled={isSavingAgent}
                         style={{
                           padding: '0.5rem 1rem',
                           backgroundColor: '#16a34a',
@@ -1275,7 +1300,7 @@ export function AgentDetailsPage() {
                           cursor: 'pointer'
                         }}
                       >
-                        Save
+                        {isSavingAgent ? 'Saving...' : saveAgentError || 'Save'}
                       </button>
                     </>
                   )}

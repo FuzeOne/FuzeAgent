@@ -39,6 +39,7 @@ try:
     from .rum_ingest import router as rum_router
 except ImportError:
     from rum_ingest import router as rum_router
+
 from hierarchy_endpoints import router as hierarchy_router
 
 try:
@@ -99,7 +100,12 @@ except ImportError:
 from .agent_manager import AgentManager
 from .container_manager import ContainerConfig, ContainerStatus, container_manager
 from .context_service import ContextService
-from .database import get_db_connection
+
+try:
+    from .database import DatabaseManager, get_db_connection
+except ImportError:
+    from database import DatabaseManager, get_db_connection
+
 from .knowledge_manager import DocumentMetadata, knowledge_manager
 from .rag_integration import RAGContext, rag_system
 from .sandbox_manager import AgentSandboxManager
@@ -166,6 +172,13 @@ class AgentCreateRequest(BaseModel):
     sandbox_settings: Dict[str, Any] = Field(
         default_factory=dict, description="Sandbox settings"
     )
+
+
+class AgentUpdateRequest(BaseModel):
+    name: str
+    role: str
+    type: str
+    config: Dict[str, Any] = Field(default_factory=dict)
 
 
 class TaskCreateRequest(BaseModel):
@@ -1138,6 +1151,38 @@ async def create_agent(agent_config: AgentCreateRequest, _auth=Depends(require_a
 async def list_agents():
     """List all agents and their status"""
     return await app.state.agent_manager.list_agents()
+
+
+@app.get("/agents/{agent_id}", tags=["agents"], summary="Get AI Agent")
+async def get_agent(agent_id: str):
+    agent = await DatabaseManager.get_agent(agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return agent
+
+
+@app.put("/agents/{agent_id}", tags=["agents"], summary="Update AI Agent")
+async def update_agent(
+    agent_id: str,
+    agent_config: AgentUpdateRequest,
+    _auth=Depends(require_auth),
+):
+    """Update an agent's persisted editable details."""
+    try:
+        agent = await DatabaseManager.update_agent(
+            agent_id=agent_id,
+            name=agent_config.name,
+            role=agent_config.role,
+            agent_type=agent_config.type,
+            config=agent_config.config,
+        )
+        if not agent:
+            raise HTTPException(status_code=404, detail="Agent not found")
+        return agent
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to update agent: {str(e)}")
 
 
 @app.post(

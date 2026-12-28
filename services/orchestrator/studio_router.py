@@ -9,7 +9,7 @@ Provides complete CRUD and orchestration APIs for:
 - Multi-agent task orchestration (+ /api/tasks compatibility router)
 - Orchestrator & Direct Agent chat with 4-tier RAG citations, @mention task
   delegation, mirrored thread notices, real timezone answers, optional live
-  Anthropic completions, and chat memory promotion.
+  provider-backed Anthropic completions, and chat memory promotion.
 """
 
 from __future__ import annotations
@@ -38,6 +38,14 @@ try:
 except ImportError:
     import brain_store
     import studio_store
+
+try:
+    from . import integrations_store
+except ImportError:
+    try:
+        import integrations_store
+    except ImportError:  # pragma: no cover - optional in stripped test installs
+        integrations_store = None  # type: ignore[assignment]
 
 try:
     from .fuzekeys_resolver import fuzekeys_resolver
@@ -371,6 +379,7 @@ class ChatSendRequest(BaseModel):
     thread_id: str = Field(..., min_length=1)
     content: str = Field(..., min_length=1)
     mention_agent_ids: Optional[List[str]] = None
+    agent_id: Optional[str] = None
     organization_id: str = Field(default=studio_store.DEFAULT_ORG_ID)
 
 
@@ -855,18 +864,48 @@ def _build_timezone_reply(
 
 
 async def _maybe_anthropic_completion(
+    organization_id: str,
     agent: Dict[str, Any],
     content: str,
     rag_context: str,
-) -> Optional[str]:
-    """Use live Anthropic SDK only when a real non-test key is configured outside test mode."""
-    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None:
-        return None
+    instructions: str = "",
+) -> str:
+    """Generate a response with the organization's connected Anthropic API key."""
     if os.getenv("TESTING") == "1":
-        return None
-    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not api_key or not api_key.startswith("sk-ant-") or "test" in api_key.lower():
-        return None
+        raise HTTPException(
+            status_code=503, detail="Provider calls are disabled in test mode."
+        )
+    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None or integrations_store is None:
+        raise HTTPException(
+            status_code=503, detail="Claude chat provider is unavailable."
+        )
+
+    try:
+        credential = await integrations_store.get_integration_secret(
+            organization_id, "claude"
+        )
+    except Exception as exc:
+        logger.warning("Claude integration lookup failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Claude integration could not be loaded. No response was generated.",
+        ) from exc
+
+    api_key = str((credential or {}).get("secret") or "").strip()
+    auth_mode = str((credential or {}).get("auth_mode") or "").strip().lower()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Claude is not connected for this organization. No response was generated.",
+        )
+    if auth_mode != "api_key" or not api_key.startswith("sk-ant-"):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Studio chat requires a Claude API key; the connected credential is not "
+                "supported by this chat provider. No response was generated."
+            ),
+        )
 
     try:
         env_cfg = agent.get("envConfig") or {}
@@ -876,6 +915,13 @@ async def _maybe_anthropic_completion(
         )
         if rag_context:
             system_prompt = f"{system_prompt}\n\nRelevant 4-Tier Brain Context:\n{rag_context[:3000]}"
+        system_prompt = (
+            f"{system_prompt}\n\n"
+            "You have no task execution tools in this chat call. Do not claim that code, "
+            "tests, deployments, or other external actions were run. Be clear about what "
+            "is analysis versus an action actually performed.\n"
+            f"{instructions}"
+        )
         client = AsyncAnthropic(api_key=api_key, timeout=15.0)
         resp = await client.messages.create(
             model=agent.get("model") or "claude-sonnet-4-20250514",
@@ -890,12 +936,20 @@ async def _maybe_anthropic_completion(
             if getattr(b, "type", "") == "text"
         ]
         joined = "\n".join(t for t in text_blocks if t).strip()
-        return joined or None
+        if not joined:
+            raise HTTPException(
+                status_code=502,
+                detail="Claude returned an empty response. No reply was saved.",
+            )
+        return joined
+    except HTTPException:
+        raise
     except Exception as exc:
-        logger.warning(
-            "Anthropic completion fallback triggered (%s)", type(exc).__name__
-        )
-        return None
+        logger.warning("Anthropic completion failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="Claude provider request failed. No response was generated.",
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1469,12 +1523,36 @@ async def send_chat_message(req: ChatSendRequest):
             rag_result, ["brain_org_global", "brain_team_platform"]
         )
 
+        target_names = (
+            ", ".join(
+                str(target.get("humanName") or target["id"]) for target in targets
+            )
+            or "no specialist"
+        )
+        orchestrator_text = await _maybe_anthropic_completion(
+            organization_id=org_id,
+            agent={
+                "id": "orchestrator",
+                "humanName": "FuzeAgent Orchestrator",
+                "roleTitle": "Orchestrator",
+            },
+            content=content,
+            rag_context=rag_result.get("context", ""),
+            instructions=(
+                f"Selected specialist records: {target_names}. Task records may be created "
+                "after this response, but no worker is connected and no specialist will "
+                "execute the task from this chat path."
+            ),
+        )
+
         created_tasks: List[Dict[str, Any]] = []
         delegations: List[Dict[str, Any]] = []
+        task_record_duration_ms = 0
 
         for target in targets:
             mention = _mention_handle(target)
             subtask_title = f"[{target.get('humanName', target['id'])}] {content[:96]}"
+            record_started = time.monotonic()
             created_task = await studio_store.create_task(
                 {
                     "title": subtask_title,
@@ -1490,19 +1568,22 @@ async def send_chat_message(req: ChatSendRequest):
                     "agentId": target["id"],
                     "agent_id": target["id"],
                     "assignedPods": [target["id"]],
-                    "status": "in_progress",
-                    "progress": 25,
+                    "status": "pending",
+                    "progress": 0,
                     "subtasks": [
                         {
                             "podId": target["id"],
                             "podName": f"{target.get('humanName', target['id'])} · {target.get('roleTitle', '')}",
                             "label": content[:120],
-                            "progress": 25,
-                            "status": "executing",
+                            "progress": 0,
+                            "status": "queued",
                         }
                     ],
                 },
                 organization_id=org_id,
+            )
+            task_record_duration_ms += max(
+                1, int((time.monotonic() - record_started) * 1000)
             )
             created_tasks.append(created_task)
 
@@ -1513,8 +1594,8 @@ async def send_chat_message(req: ChatSendRequest):
                 "roleTitle": target.get("roleTitle", "AI Specialist"),
                 "task": content,
                 "taskId": created_task["id"],
-                "status": "running",
-                "progress": 25,
+                "status": "queued",
+                "progress": 0,
             }
             delegations.append(delegation_entry)
 
@@ -1525,8 +1606,9 @@ async def send_chat_message(req: ChatSendRequest):
                     "role": "orchestrator",
                     "senderName": "FuzeAgent Orchestrator (Delegation)",
                     "content": (
-                        f"Delegated task `{created_task['id']}` to {mention} "
-                        f"({target.get('roleTitle', target['id'])}): {content}"
+                        f"Created pending task record `{created_task['id']}` for {mention} "
+                        f"({target.get('roleTitle', target['id'])}). No worker is connected, "
+                        f"so execution has not started. Request: {content}"
                     ),
                     "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
                     "delegations": [delegation_entry],
@@ -1539,33 +1621,28 @@ async def send_chat_message(req: ChatSendRequest):
         elapsed_ms = max(12, int((time.monotonic() - t0) * 1000))
         mention_list = ", ".join(d["mention"] for d in delegations)
         thought_steps = [
-            f"Retrieved {len(rag_citations)} hierarchical 4-tier RAG citation(s) across Org/Team/Cross-Functional brains",
-            f"Resolved {len(targets)} target specialist(s) for parallel execution: {mention_list or 'fleet'}",
-            f"Persisted {len(created_tasks)} orchestrated task record(s) and mirrored notices to agent threads",
+            f"Retrieved {len(rag_citations)} hierarchical brain citation(s)",
+            f"Selected {len(targets)} specialist(s): {target_names}",
+            f"Created {len(created_tasks)} pending task record(s); no worker execution was started",
         ]
         tool_calls = [
             {
                 "id": studio_store.generate_id("tc"),
-                "toolName": "brain_rrf_search",
-                "command": f"brain_store.get_hierarchical_context_for_agent(query={content[:48]!r})",
-                "durationMs": max(5, elapsed_ms // 2),
+                "toolName": "task_record_create",
+                "command": "studio_store.create_task",
+                "durationMs": task_record_duration_ms,
                 "status": "success",
-                "output": f"Matched {len(rag_citations)} brain source(s) ({rag_result.get('total_tokens', 0)} tokens distilled)",
-            },
-            {
-                "id": studio_store.generate_id("tc"),
-                "toolName": "orchestrator_task_dispatch",
-                "command": f"dispatch_tasks(targets={[t['id'] for t in targets]})",
-                "durationMs": max(5, elapsed_ms // 2),
-                "status": "success",
-                "output": f"Created task IDs: {', '.join(t['id'] for t in created_tasks)}",
-            },
+                "output": (
+                    f"Created pending task records: {', '.join(t['id'] for t in created_tasks)}. "
+                    "No worker was started."
+                ),
+            }
         ]
 
         reply_text = (
-            f"Decomposed request and dispatched **{len(created_tasks)}** subtask(s) to "
-            f"{mention_list}. Each specialist received a mirrored notice in their thread "
-            "with grounded 4-tier brain context."
+            f"{orchestrator_text}\n\n"
+            f"Created {len(created_tasks)} pending task record(s) for {mention_list or 'no specialist'}. "
+            "No worker is connected to this route, so no code, tests, or other task work ran."
         )
         reply_msg = await studio_store.append_chat_message(
             thread_id="orchestrator",
@@ -1575,7 +1652,7 @@ async def send_chat_message(req: ChatSendRequest):
                 "content": reply_text,
                 "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
                 "thought": {
-                    "summary": f"Delegated goal to {len(targets)} specialist(s) with 4-tier RAG context",
+                    "summary": f"Created pending records for {len(targets)} specialist task(s)",
                     "durationMs": elapsed_ms,
                     "steps": thought_steps,
                 },
@@ -1596,7 +1673,9 @@ async def send_chat_message(req: ChatSendRequest):
         }
 
     # Direct agent chat thread
-    agent = await studio_store.get_agent(thread_id, organization_id=org_id)
+    agent = await studio_store.get_agent(
+        req.agent_id or thread_id, organization_id=org_id
+    )
     if not agent:
         raise HTTPException(
             status_code=404, detail=f"Agent thread '{thread_id}' not found"
@@ -1629,27 +1708,13 @@ async def send_chat_message(req: ChatSendRequest):
         response_mode = "live-timezone"
     else:
         llm_text = await _maybe_anthropic_completion(
+            organization_id=org_id,
             agent=agent,
             content=content,
             rag_context=rag_result.get("context", ""),
         )
-        if llm_text:
-            reply_text = llm_text
-            response_mode = "anthropic-live"
-        else:
-            citation_labels = ", ".join(c["tierLabel"] for c in rag_citations[:3])
-            active_tools = ", ".join(agent.get("tools", [])[:4]) or "bash_sandbox"
-            reply_text = (
-                f"**{agent.get('humanName', agent['id'])}** ({agent.get('roleTitle', 'Specialist')}) "
-                f"analyzed your request using `{agent.get('model', 'claude-sonnet-4-20250514')}` "
-                f"and grounded context from {citation_labels}.\n\n"
-                f"**Action plan for:** _{content}_\n"
-                f"- Sandbox runtime: `{agent.get('imageTag', 'claude-runner')}` (tools: `{active_tools}`)\n"
-                f"- Distilled context budget: {rag_result.get('total_tokens', 0)} / {token_budget} tokens across "
-                f"{len(rag_citations)} brain source(s).\n"
-                "- Ready to execute in sandbox or escalate destructive steps to paired human counterpart."
-            )
-            response_mode = "context-grounded"
+        reply_text = llm_text
+        response_mode = "anthropic-live"
 
     # Promote reusable learnings via ChatMemoryPromoter
     promoted_insights: List[Dict[str, Any]] = []
