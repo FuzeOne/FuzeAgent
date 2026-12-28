@@ -83,6 +83,16 @@ orchestrator:
     # `fuzeagent-secrets` (inbound bearer; FuzeFront's FUZEAGENT_BUILD_API_TOKEN must equal
     # it). FUZEFRONT_REGISTRATION_TOKEN is REUSED from the `fuzefront-registration` secret
     # the UI init container already consumes (key: token).
+  # SkillBuilder MVP release flag (fuzeagent.skill-builder.enabled). Keep OFF until
+  # the schema migration and internal-pilot gates in docs/skillbuilder-rollout.md pass.
+  # The explicit PreSync job must be enabled with the feature flag. Generic
+  # runMigrations does not run SkillBuilder migrations.
+  skillBuilder:
+    enabled: false
+    migrationJob:
+      enabled: false
+      # First run status and inspect its output; switch to migrate only after review.
+      mode: status
   resources:
     requests: { cpu: 150m, memory: 384Mi }
     limits: { cpu: "1", memory: 1Gi }

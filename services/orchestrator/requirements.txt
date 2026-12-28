@@ -12,6 +12,7 @@ alembic>=1.13.1,<2.0.0
 
 # Configuration and environment
 pydantic>=2.5.2,<3.0.0
+PyYAML>=6.0,<7.0
 python-dotenv>=1.0.0,<2.0.0
 
 # Messaging and caching

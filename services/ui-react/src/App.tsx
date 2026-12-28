@@ -24,6 +24,7 @@ import {
   Sparkles,
   GitPullRequest,
   FolderGit2,
+  BookOpenCheck,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
 import TasksView from './components/TasksView';
@@ -43,6 +44,7 @@ import {
   IntegrationsAndCodingStudio,
   ProjectsWorkspace,
   AgentPersonaAvatarStudio,
+  SkillBuilder,
   CommandPalette,
   ToastBanner,
   useStudioState,
@@ -104,6 +106,11 @@ const NAV_META: Record<
     subtitle: 'Human names, role titles & deterministic SVG avatars persisted to S3',
     group: 'Studio',
   },
+  'skill-builder': {
+    title: 'SkillBuilder',
+    subtitle: 'Create, edit, publish, and manage reusable skills',
+    group: 'Studio',
+  },
   tasks: {
     title: 'Task Orchestration',
     subtitle: 'Multi-pod parallel task assignment, priorities & live execution terminal',
@@ -154,6 +161,7 @@ function FuzeAgentDashboard() {
 
   // Navigation & Deep-Link State
   const [activeSection, setActiveSection] = useState<StudioNavSection>('org-chart');
+  const [skillBuilderEnabled, setSkillBuilderEnabled] = useState(false);
   const [prefillProject, setPrefillProject] = useState<StudioProject | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     typeof window !== 'undefined' &&
@@ -175,6 +183,16 @@ function FuzeAgentDashboard() {
     (typeof window !== 'undefined' &&
       (Boolean((window as any).__FUZEFRONT__) || window.self !== window.top));
   const { theme, isDark, toggleTheme } = usePortalTheme();
+
+  // Runtime availability mirrors the orchestrator release flag. Missing auth,
+  // unsupported endpoint, or network failure leaves the tab hidden (default OFF).
+  useEffect(() => {
+    let live = true;
+    void import('./services/skillBuilderApi').then(({ skillBuilderApi }) => skillBuilderApi.availability())
+      .then(result => { if (live) setSkillBuilderEnabled(result.enabled && result.flag === 'fuzeagent.skill-builder.enabled'); })
+      .catch(() => { if (live) setSkillBuilderEnabled(false); });
+    return () => { live = false; };
+  }, []);
 
   // Federation exposes JavaScript without attaching its extracted CSS. Keep the
   // app's styles with the embedded module so the host can render it correctly.
@@ -216,6 +234,7 @@ function FuzeAgentDashboard() {
         { id: 'tasks', label: 'Tasks', icon: '📋', order: 10 },
         { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 11 },
         { id: 'escalations', label: 'Escalations', icon: '⚡', order: 12 },
+        ...(skillBuilderEnabled ? [{ id: 'skill-builder', label: 'SkillBuilder', icon: '📚', order: 13 }] : []),
       ]);
     }
 
@@ -231,7 +250,7 @@ function FuzeAgentDashboard() {
       if (typeof target === 'string') {
         const clean = target.replace(/^\/?(app\/)?fuzeagent\/?/, '').replace(/^\//, '');
         if (clean in NAV_META) {
-          setActiveSection(clean as StudioNavSection);
+          if (clean !== 'skill-builder' || skillBuilderEnabled) setActiveSection(clean as StudioNavSection);
         } else if (clean in legacyMap) {
           setActiveSection(legacyMap[clean]);
         } else if (clean === '') {
@@ -259,7 +278,7 @@ function FuzeAgentDashboard() {
         bridge.menu.remove('fuzeagent');
       }
     };
-  }, [organizations]);
+  }, [organizations, skillBuilderEnabled]);
 
   // Background API Hydration (non-blocking so Studio renders instantly!)
   const loadData = useCallback(async () => {
@@ -485,6 +504,7 @@ function FuzeAgentDashboard() {
         { id: 'env-setup', label: 'Agent Env Setup', icon: <Sliders size={16} /> },
         { id: 'brains', label: 'Brains & Memory', icon: <Brain size={16} />, badge: '4-Tier' },
         { id: 'personas', label: 'Persona Studio', icon: <Palette size={16} /> },
+        ...(skillBuilderEnabled ? [{ id: 'skill-builder' as const, label: 'SkillBuilder', icon: <BookOpenCheck size={16} /> }] : []),
       ],
     },
     {
@@ -890,6 +910,7 @@ function FuzeAgentDashboard() {
 
           {activeSection === 'brains' && <BrainsMemoryHierarchy />}
           {activeSection === 'personas' && <AgentPersonaAvatarStudio />}
+          {activeSection === 'skill-builder' && skillBuilderEnabled && <SkillBuilder organization={currentOrganization} agents={studioAgents.map(agent => ({ id: agent.id, name: agent.humanName }))} />}
           {activeSection === 'tasks' && (
             <TasksView
               tasks={
