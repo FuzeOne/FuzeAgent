@@ -19,7 +19,7 @@ a2a:
 
   image:
     repository: ghcr.io/fuzeone/fuze-a2a
-    tag: be8ee77ebda5
+    tag: e88b939432aa
     pullPolicy: IfNotPresent
 
   service:
