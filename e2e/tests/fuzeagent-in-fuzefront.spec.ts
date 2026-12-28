@@ -190,6 +190,42 @@ test('FuzeAgent standalone URL is healthy with service token', async ({ page }) 
   expect(title.trim().length, 'Page should have a title').toBeGreaterThan(0)
 })
 
+test('standalone Studio Chat fits 320px and 390px phone viewports', async ({ page }) => {
+  test.skip(!HAS_CF_TOKEN, 'Skipped: CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET not set')
+
+  await page.setExtraHTTPHeaders(cfHeaders)
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto(FUZEAGENT_BASE, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+    await page.getByRole('button', { name: /Orchestrator & Chat/i }).first().click()
+
+    const chat = page.locator('.fa-chat-studio')
+    const composer = page.locator('.fa-chat-composer')
+    await expect(chat).toBeVisible()
+    await expect(composer).toBeVisible()
+
+    const layout = await page.evaluate(() => {
+      const chatElement = document.querySelector('.fa-chat-studio')
+      const composerElement = document.querySelector('.fa-chat-composer')
+      const chatRect = chatElement?.getBoundingClientRect()
+      const composerRect = composerElement?.getBoundingClientRect()
+      return {
+        viewportWidth: window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        chatWidth: chatRect?.width ?? 0,
+        composerRight: composerRect?.right ?? Infinity,
+        composerBottom: composerRect?.bottom ?? Infinity,
+        viewportHeight: window.innerHeight,
+      }
+    })
+
+    expect(layout.documentWidth, `${width}px page should not scroll horizontally`).toBeLessThanOrEqual(width)
+    expect(layout.chatWidth, `${width}px chat should use the available content width`).toBeGreaterThan(width * 0.75)
+    expect(layout.composerRight, `${width}px composer should stay inside the viewport`).toBeLessThanOrEqual(width)
+    expect(layout.composerBottom, `${width}px composer should stay visible vertically`).toBeLessThanOrEqual(layout.viewportHeight)
+  }
+})
+
 // ---------------------------------------------------------------------------
 // 7. Unauthenticated health — what anyone can see (always runs, no token needed)
 // ---------------------------------------------------------------------------
