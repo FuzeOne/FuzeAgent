@@ -45,6 +45,11 @@ spec:
               value: /app/contracts/openapi.yaml
             - name: RUN_MIGRATIONS
               value: {{ .Values.orchestrator.runMigrations | quote }}
+            # SkillBuilder migrations run only in the dedicated Argo PreSync Job.
+            - name: RUN_SKILLBUILDER_MIGRATIONS
+              value: "false"
+            - name: FEATURE_FLAG_FUZEAGENT_SKILL_BUILDER_ENABLED
+              value: {{ .Values.orchestrator.skillBuilder.enabled | quote }}
             # OTLP/HTTP traces -> FuzeInfra otel-collector (telemetry.py). Empty endpoint = off.
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.orchestrator.otel.endpoint | quote }}

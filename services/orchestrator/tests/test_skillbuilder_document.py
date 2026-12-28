@@ -1,0 +1,51 @@
+import pytest
+
+from services.orchestrator.skillbuilder_document import (
+    InvalidSkillDocument,
+    canonicalize,
+    derive_fields,
+    parse_document,
+)
+
+
+def test_parse_projects_guided_fields_and_preserves_unknown_frontmatter():
+    source = "---\nname: Example\ndescription: Short\nfuture_key:\n  enabled: true\n---\nDo the work.\n"
+    metadata, body = parse_document(source)
+    assert metadata["future_key"] == {"enabled": True}
+    assert body == "Do the work.\n"
+    assert derive_fields(source) == {
+        "name": "Example",
+        "description": "Short",
+        "instructions": "Do the work.\n",
+    }
+    assert parse_document(canonicalize(metadata, body))[0]["future_key"] == {
+        "enabled": True
+    }
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"id": "d", "name": "Date", "type": "date", "value": "2026-02-30"},
+        {"id": "u", "name": "URL", "type": "link", "value": "javascript:alert(1)"},
+        {
+            "id": "c",
+            "name": "Choice",
+            "type": "single_choice",
+            "options": [{"id": "a", "label": "A"}],
+            "value": "missing",
+        },
+        {"id": "n", "name": "Number", "type": "number", "value": True},
+    ],
+)
+def test_rejects_invalid_typed_fields(field):
+    import yaml
+
+    rendered = yaml.safe_dump([field], sort_keys=False)
+    with pytest.raises(InvalidSkillDocument):
+        parse_document(f"---\nname: Example\ncustom_fields:\n{rendered}---\n")
+
+
+def test_rejects_malformed_frontmatter():
+    with pytest.raises(InvalidSkillDocument):
+        parse_document("---\nname: [broken\n---\nbody")

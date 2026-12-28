@@ -78,6 +78,13 @@ asyncio.run(setup_database())
 "
 fi
 
+# SkillBuilder schema changes have a separate, default-off opt-in. Ordinary
+# RUN_MIGRATIONS startup must not apply the feature's schema before preflight.
+if [ "${RUN_SKILLBUILDER_MIGRATIONS:-false}" = "true" ]; then
+    echo "📚 Running isolated SkillBuilder migrations..."
+    python /app/skillbuilder_migrate.py migrate
+fi
+
 # Set up Claude CLI authentication if API key is provided
 if [ -n "$ANTHROPIC_API_KEY" ]; then
     echo "🔐 Configuring Claude CLI authentication..."

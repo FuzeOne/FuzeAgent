@@ -27,6 +27,12 @@ orchestrator:
   # CORS allowlist = the same-origin admin host (the UI nginx proxies /api/* to
   # the orchestrator, so the browser Origin is the ingress host).
   runMigrations: true
+  # SkillBuilder remains disabled until its schema and internal-pilot gates pass.
+  skillBuilder:
+    enabled: false
+    migrationJob:
+      enabled: false
+      mode: status
   auth:
     # Identity + authorization are the FuzeFront platform's. The orchestrator calls
     # the FuzeFront Security API in-cluster (GET /v1/security/session,

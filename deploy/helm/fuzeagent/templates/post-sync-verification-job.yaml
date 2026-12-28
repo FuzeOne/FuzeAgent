@@ -74,6 +74,7 @@ spec:
               check_unauthenticated_endpoint "/api/templates" || exit 1
               check_unauthenticated_endpoint "/api/agents" || exit 1
               check_unauthenticated_endpoint "/api/brains" || exit 1
+              check_unauthenticated_endpoint "/api/skillbuilder/status" || exit 1
               
               echo "FuzeAgent post-sync rollout verification succeeded!"
           resources:

@@ -16,6 +16,7 @@ export type StudioNavSection =
   | 'tasks'
   | 'sandboxes'
   | 'personas'
+  | 'skill-builder'
   | 'escalations';
 
 export type StudioTabId = StudioNavSection;

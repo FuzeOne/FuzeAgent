@@ -1,0 +1,68 @@
+{{- $skillBuilder := .Values.orchestrator.skillBuilder -}}
+{{- if and $skillBuilder.enabled (or (not $skillBuilder.migrationJob.enabled) (ne $skillBuilder.migrationJob.mode "migrate")) -}}
+{{- fail "orchestrator.skillBuilder.enabled requires migrationJob.enabled=true and migrationJob.mode=migrate" -}}
+{{- end -}}
+{{- if $skillBuilder.migrationJob.enabled }}
+{{- if not (has $skillBuilder.migrationJob.mode (list "status" "migrate")) -}}
+{{- fail "orchestrator.skillBuilder.migrationJob.mode must be status or migrate" -}}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fuzeagent.fullname" . }}-skillbuilder-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fuzeagent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: skillbuilder-migrate
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  activeDeadlineSeconds: {{ $skillBuilder.migrationJob.activeDeadlineSeconds | default 300 }}
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        {{- include "fuzeagent.labels" . | nindent 8 }}
+        app.kubernetes.io/component: skillbuilder-migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: skillbuilder-migrate
+          image: "{{ .Values.orchestrator.image.repository }}:{{ .Values.orchestrator.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+{{- if eq $skillBuilder.migrationJob.mode "status" }}
+            - >-
+              set -eu;
+              python /app/skillbuilder_migrate.py status
+{{- else }}
+            - >-
+              set -eu;
+              python /app/skillbuilder_migrate.py status;
+              python /app/skillbuilder_migrate.py migrate;
+              python /app/skillbuilder_migrate.py status
+{{- end }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgresql://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@postgres:{{ .Values.postgres.port }}/{{ .Values.postgres.database }}"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+{{- end }}
