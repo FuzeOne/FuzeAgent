@@ -210,6 +210,11 @@
   flex-direction: column;
 }
 
+.fa-mobile-nav-toggle,
+.fa-mobile-sidebar-backdrop {
+  display: none;
+}
+
 .fa-topbar {
   height: 60px;
   padding: 0 24px;
@@ -244,7 +249,115 @@
 }
 
 @media (max-width: 768px) {
+  .fa-shell {
+    width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+  }
+
+  .fa-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(248px, 82vw);
+    height: 100vh;
+    height: 100dvh;
+    transform: translateX(-105%);
+    transition: transform 180ms ease;
+    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.35);
+  }
+
+  .fa-sidebar:not(.collapsed) {
+    transform: translateX(0);
+  }
+
+  .fa-mobile-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: rgba(3, 6, 12, 0.58);
+  }
+
+  .fa-mobile-nav-toggle {
+    display: inline-flex !important;
+    flex: 0 0 auto;
+    padding: 7px !important;
+  }
+
+  .fa-main,
+  .fa-content,
+  .fa-content.flush {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .fa-content.flush {
+    padding: 8px 10px;
+  }
+
+  .fa-topbar {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 60px;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .fa-topbar-title-group {
+    flex: 1 1 80px;
+    gap: 4px !important;
+    overflow: hidden;
+  }
+
+  .fa-topbar-title-group > div {
+    overflow: hidden;
+  }
+
+  .fa-topbar-title-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fa-topbar-title-group .fa-chip,
+  .fa-topbar-title-group > div > div:nth-child(2) {
+    display: none;
+  }
+
+  .fa-topbar-actions {
+    flex: 0 0 auto;
+    gap: 4px !important;
+  }
+
+  .fa-topbar-search {
+    width: 34px;
+    min-width: 34px !important;
+    justify-content: center !important;
+    padding: 8px !important;
+  }
+
+  .fa-topbar-search-label,
+  .fa-topbar-search-shortcut,
+  .fa-theme-label,
+  .fa-deploy-label {
+    display: none;
+  }
+
+  .fa-topbar-actions > button {
+    flex: 0 0 auto;
+    min-width: 34px;
+    padding: 8px !important;
+  }
+
   .fa-chat-studio {
+    width: 100%;
+    min-width: 0;
     position: relative;
     height: calc(100vh - 92px) !important;
     height: calc(100dvh - 92px) !important;

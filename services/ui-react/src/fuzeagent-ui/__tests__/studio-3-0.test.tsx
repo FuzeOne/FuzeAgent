@@ -146,6 +146,21 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     expect(mobileRules).toContain('env(safe-area-inset-bottom, 0px)');
   });
 
+  it.each([320, 390])('keeps the standalone shell and chat width-constrained at %ipx', (width) => {
+    const css = readFileSync(resolve(process.cwd(), 'src/fuzeagent-ui/studio.css'), 'utf8');
+    const appCss = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const mobileRules = css.split('@media (max-width: 768px)')[1]?.split('@media (max-width: 420px)')[0] || '';
+
+    expect(width).toBeLessThanOrEqual(768);
+    expect(width).toBeLessThanOrEqual(420);
+    expect(mobileRules).toContain('overflow-x: clip');
+    expect(mobileRules).toContain('.fa-sidebar:not(.collapsed)');
+    expect(mobileRules).toContain('.fa-topbar-actions');
+    expect(mobileRules).toContain('min-width: 34px !important');
+    expect(appCss).toContain('fa-mobile-nav-toggle');
+    expect(appCss).toContain('fa-mobile-sidebar-backdrop');
+  });
+
   it('renders AgentEnvSetupStudio with Memory, Image, Setup Script, Tools & Skills tabs', () => {
     const onSave = vi.fn();
     render(

@@ -143,7 +143,11 @@ function FuzeAgentDashboard() {
 
   // Navigation & Deep-Link State
   const [activeSection, setActiveSection] = useState<StudioNavSection>('org-chart');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(max-width: 768px)').matches
+  );
   const [chatThreadId, setChatThreadId] = useState<string>('orchestrator');
   const [envAgentId, setEnvAgentId] = useState<string>('python-dev');
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
@@ -654,11 +658,30 @@ function FuzeAgentDashboard() {
         </div>
       </aside>}
 
+      {!isEmbedded && !sidebarCollapsed && (
+        <button
+          type="button"
+          className="fa-mobile-sidebar-backdrop"
+          aria-label="Close navigation"
+          onClick={() => setSidebarCollapsed(true)}
+        />
+      )}
+
       {/* Main Content Area */}
       <div className="fa-main">
         {/* Sticky Topbar */}
         <header className="fa-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+          {!isEmbedded && (
+            <button
+              type="button"
+              className="fa-btn fa-btn-ghost fa-btn-sm fa-mobile-nav-toggle"
+              onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+              aria-label={sidebarCollapsed ? 'Open navigation' : 'Close navigation'}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+            </button>
+          )}
+          <div className="fa-topbar-title-group" style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
             <div style={{ minWidth: 0 }}>
               <div
                 style={{
@@ -670,7 +693,7 @@ function FuzeAgentDashboard() {
                   gap: 8,
                 }}
               >
-                <span>{currentMeta.title}</span>
+                <span className="fa-topbar-title-text">{currentMeta.title}</span>
                 <span className="fa-chip" style={{ fontSize: 10 }}>
                   {currentMeta.group}
                 </span>
@@ -689,11 +712,11 @@ function FuzeAgentDashboard() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <div className="fa-topbar-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {/* Cmd+K Search Trigger */}
             <button
               type="button"
-              className="fa-btn"
+              className="fa-btn fa-topbar-search"
               onClick={() => setCmdPaletteOpen(true)}
               style={{
                 minWidth: 210,
@@ -704,9 +727,9 @@ function FuzeAgentDashboard() {
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
                 <Search size={13} />
-                <span>Jump or run command...</span>
+                <span className="fa-topbar-search-label">Jump or run command...</span>
               </span>
-              <span className="fa-chip fa-mono" style={{ fontSize: 10, padding: '1px 6px' }}>
+              <span className="fa-chip fa-mono fa-topbar-search-shortcut" style={{ fontSize: 10, padding: '1px 6px' }}>
                 Ctrl K
               </span>
             </button>
@@ -720,7 +743,7 @@ function FuzeAgentDashboard() {
                 style={{ padding: '8px 10px' }}
               >
                 {isDark ? <Sun size={15} /> : <Moon size={15} />}
-                <span className="fa-mono" style={{ fontSize: 11, textTransform: 'capitalize' }}>
+                <span className="fa-mono fa-theme-label" style={{ fontSize: 11, textTransform: 'capitalize' }}>
                   {theme}
                 </span>
               </button>
@@ -743,7 +766,7 @@ function FuzeAgentDashboard() {
               onClick={() => setShowCreateModal(true)}
             >
               <Plus size={15} />
-              <span>Deploy Agent</span>
+              <span className="fa-deploy-label">Deploy Agent</span>
             </button>
           </div>
         </header>
