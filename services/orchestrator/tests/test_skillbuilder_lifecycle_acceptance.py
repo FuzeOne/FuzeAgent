@@ -7,10 +7,10 @@ an explicitly configured isolated PostgreSQL database for durability and auth.
 from __future__ import annotations
 
 import asyncio
+import io
 import os
-import subprocess
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -388,7 +388,7 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
 
 
 @pytest.mark.database
-def test_skillbuilder_migration_cli_status_apply_idempotency_and_checksums():
+def test_skillbuilder_migration_cli_status_apply_idempotency_and_checksums(monkeypatch):
     """Exercise the release CLI against an isolated PostgreSQL database."""
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
@@ -398,7 +398,6 @@ def test_skillbuilder_migration_cli_status_apply_idempotency_and_checksums():
     admin_url = urlunsplit(base._replace(path="/postgres"))
     migration_db = f"skillbuilder_migration_{uuid4().hex}"
     migration_url = urlunsplit(base._replace(path=f"/{migration_db}"))
-    script = Path(skillbuilder_migrate.__file__).resolve()
 
     async def create_database() -> None:
         admin = await asyncpg.connect(admin_url, timeout=1.0)
@@ -415,18 +414,13 @@ def test_skillbuilder_migration_cli_status_apply_idempotency_and_checksums():
             await admin.close()
 
     def run_cli(command: str) -> str:
-        env = os.environ.copy()
-        env["DATABASE_URL"] = migration_url
-        result = subprocess.run(
-            [sys.executable, str(script), command],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=15,
-        )
-        assert result.returncode == 0, result.stderr
-        return result.stdout.strip()
+        output = io.StringIO()
+        with monkeypatch.context() as patch:
+            patch.setattr(skillbuilder_migrate, "DATABASE_URL", migration_url)
+            patch.setattr(sys, "argv", ["skillbuilder_migrate.py", command])
+            with redirect_stdout(output):
+                assert skillbuilder_migrate.main() == 0
+        return output.getvalue().strip()
 
     asyncio.run(create_database())
     try:
