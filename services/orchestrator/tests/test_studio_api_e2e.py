@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -30,14 +32,49 @@ import studio_store  # noqa: E402
 from image_registry_router import ACTIVE_SANDBOXES  # noqa: E402
 
 
+def install_mock_claude(
+    monkeypatch, *, text="Provider generated this response.", error=None
+):
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(studio_router, "ANTHROPIC_AVAILABLE", True)
+    monkeypatch.setattr(
+        studio_router.integrations_store,
+        "get_integration_secret",
+        AsyncMock(
+            return_value={
+                "auth_mode": "api_key",
+                "secret": "sk-ant-api03-test-fixture",
+            }  # nosec B105 -- test-only fixture
+        ),
+    )
+
+    class MockAnthropic:
+        def __init__(self, *, api_key, timeout):
+            assert api_key == "sk-ant-api03-test-fixture"
+            self.messages = SimpleNamespace(
+                create=AsyncMock(
+                    side_effect=error if error else None,
+                    return_value=SimpleNamespace(
+                        content=[SimpleNamespace(type="text", text=text)]
+                    ),
+                )
+            )
+
+    monkeypatch.setattr(studio_router, "AsyncAnthropic", MockAnthropic)
+    return studio_router.integrations_store.get_integration_secret
+
+
 @pytest.fixture(autouse=True)
 def reset_studio_state():
     """Ensure clean seeded in-memory state and sandbox registry per test."""
-    studio_store.reset_in_memory_store()
+    # The store's DB circuit breaker is module-global. A test that simulates a
+    # database outage can otherwise leave the next test inside its 30-second
+    # cooldown, causing a healthy PostgreSQL write to return 503.
+    studio_store.reset_in_memory_store(reset_db_probe=True)
     original_sandboxes = list(ACTIVE_SANDBOXES)
     yield
     ACTIVE_SANDBOXES[:] = original_sandboxes
-    studio_store.reset_in_memory_store()
+    studio_store.reset_in_memory_store(reset_db_probe=True)
 
 
 @pytest.fixture
@@ -486,7 +523,11 @@ def test_task_orchestration_and_compat_alias(studio_client: TestClient):
 
 def test_orchestrator_chat_mentions_create_tasks_and_mirror_threads(
     studio_client: TestClient,
+    monkeypatch,
 ):
+    provider_lookup = install_mock_claude(
+        monkeypatch, text="Provider answer for the request."
+    )
     send_resp = studio_client.post(
         "/api/studio/chat/send",
         json={
@@ -500,15 +541,25 @@ def test_orchestrator_chat_mentions_create_tasks_and_mirror_threads(
     assert body["user_message"]["role"] == "user"
     reply = body["reply_message"]
     assert reply["role"] == "orchestrator"
+    assert "Provider answer for the request." in reply["content"]
+    assert "no code, tests, or other task work ran" in reply["content"]
+    assert "dispatched" not in reply["content"].lower()
     assert len(reply["delegations"]) == 2
     delegated_ids = {d["agentId"] for d in reply["delegations"]}
     assert delegated_ids == {"python-dev", "react-dev"}
     assert len(reply["ragCitations"]) >= 1
     assert len(reply["thoughtSteps"]) >= 2
-    assert len(reply["toolCalls"]) >= 1
+    assert [tc["toolName"] for tc in reply["toolCalls"]] == ["task_record_create"]
 
     # Verify real tasks were created
     assert len(body["created_tasks"]) == 2
+    assert all(
+        task["status"] == "pending" and task["progress"] == 0
+        for task in body["created_tasks"]
+    )
+    assert all(
+        d["status"] == "queued" and d["progress"] == 0 for d in reply["delegations"]
+    )
     created_task_ids = {t["id"] for t in body["created_tasks"]}
     all_tasks = studio_client.get("/api/studio/tasks").json()
     assert created_task_ids.issubset({t["id"] for t in all_tasks})
@@ -530,6 +581,7 @@ def test_orchestrator_chat_mentions_create_tasks_and_mirror_threads(
     orch_msgs = studio_client.get("/api/studio/chat/orchestrator/messages").json()
     assert any(m["id"] == body["user_message"]["id"] for m in orch_msgs)
     assert any(m["id"] == reply["id"] for m in orch_msgs)
+    provider_lookup.assert_awaited_once_with("org_default", "claude")
 
 
 # ---------------------------------------------------------------------------
@@ -537,12 +589,19 @@ def test_orchestrator_chat_mentions_create_tasks_and_mirror_threads(
 # ---------------------------------------------------------------------------
 
 
-def test_direct_agent_chat_timezone_and_memory_promotion(studio_client: TestClient):
+def test_direct_agent_chat_timezone_and_memory_promotion(
+    studio_client: TestClient, monkeypatch
+):
+    thread_id = f"python-dev-test-{uuid4().hex}"
+    provider_lookup = install_mock_claude(
+        monkeypatch, text="Provider-backed preference response."
+    )
     # 1. Real-time Los Angeles timezone query
     tz_resp = studio_client.post(
         "/api/studio/chat/send",
         json={
-            "thread_id": "python-dev",
+            "thread_id": thread_id,
+            "agent_id": "python-dev",
             "content": "What time is it in Los Angeles?",
         },
     )
@@ -559,7 +618,8 @@ def test_direct_agent_chat_timezone_and_memory_promotion(studio_client: TestClie
     promo_resp = studio_client.post(
         "/api/studio/chat/send",
         json={
-            "thread_id": "python-dev",
+            "thread_id": thread_id,
+            "agent_id": "python-dev",
             "content": (
                 "Remember that I prefer typed FastAPI endpoint contracts and "
                 "zero trust security policies on our database schema."
@@ -569,14 +629,111 @@ def test_direct_agent_chat_timezone_and_memory_promotion(studio_client: TestClie
     assert promo_resp.status_code == 200
     promo_body = promo_resp.json()
     assert len(promo_body["promoted_insights"]) >= 1
+    assert (
+        "Provider-backed preference response." in promo_body["reply_message"]["content"]
+    )
+    provider_lookup.assert_awaited_once_with("org_default", "claude")
     promoted_tiers = {p["tier"] for p in promo_body["promoted_insights"]}
     assert "agent" in promoted_tiers
 
     # 3. Clear thread works cleanly
-    clear_resp = studio_client.delete("/api/studio/chat/python-dev/messages")
+    clear_resp = studio_client.delete(f"/api/studio/chat/{thread_id}/messages")
     assert clear_resp.status_code == 200
     assert clear_resp.json()["status"] == "cleared"
-    assert studio_client.get("/api/studio/chat/python-dev/messages").json() == []
+    assert studio_client.get(f"/api/studio/chat/{thread_id}/messages").json() == []
+
+
+def test_cleared_seeded_chat_thread_stays_empty_after_reload(
+    studio_client: TestClient, monkeypatch
+):
+    thread_id = "python-dev"
+    organization_id = f"org_clear_reload_{uuid4().hex}"
+    seed_messages = [
+        {**message, "id": f"clear_reload_{uuid4().hex}"}
+        for message in studio_store.DEFAULT_CHAT_MESSAGES[thread_id]
+    ]
+    monkeypatch.setitem(studio_store.DEFAULT_CHAT_MESSAGES, thread_id, seed_messages)
+    endpoint = f"/api/studio/chat/{thread_id}/messages"
+    params = {"organization_id": organization_id}
+
+    initial = studio_client.get(endpoint, params=params)
+    assert initial.status_code == 200
+    assert initial.json()
+
+    clear_resp = studio_client.delete(endpoint, params=params)
+    assert clear_resp.status_code == 200
+    assert clear_resp.json()["deleted_count"] == len(seed_messages)
+
+    reloaded = studio_client.get(endpoint, params=params)
+    assert reloaded.status_code == 200
+    assert reloaded.json() == []
+
+
+def test_direct_agent_chat_reports_missing_provider_instead_of_fabricating_success(
+    studio_client: TestClient, monkeypatch
+):
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(studio_router, "ANTHROPIC_AVAILABLE", True)
+    provider_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        studio_router.integrations_store, "get_integration_secret", provider_lookup
+    )
+
+    response = studio_client.post(
+        "/api/studio/chat/send",
+        json={"thread_id": "python-dev", "content": "Implement this feature."},
+    )
+
+    assert response.status_code == 503
+    assert "not connected" in response.json()["detail"]
+    assert "no response was generated" in response.json()["detail"].lower()
+    provider_lookup.assert_awaited_once_with("org_default", "claude")
+
+
+def test_direct_agent_chat_reports_provider_failure_without_fallback(
+    studio_client: TestClient, monkeypatch
+):
+    install_mock_claude(monkeypatch, error=RuntimeError("provider unavailable"))
+
+    response = studio_client.post(
+        "/api/studio/chat/send",
+        json={"thread_id": "python-dev", "content": "Implement this feature."},
+    )
+
+    assert response.status_code == 502
+    assert "provider request failed" in response.json()["detail"].lower()
+    assert "no response was generated" in response.json()["detail"].lower()
+
+
+@pytest.mark.api
+def test_custom_chat_thread_send_is_readable_after_reload(
+    studio_client: TestClient, monkeypatch
+):
+    install_mock_claude(monkeypatch, text="Persisted provider response.")
+    # The workflow runs this case in the API stage and then again in its full
+    # diagnostic sweep against the same PostgreSQL database.
+    thread_id = f"thread_persisted_regression_{uuid4().hex}"
+    sent = studio_client.post(
+        "/api/studio/chat/send",
+        json={
+            "thread_id": thread_id,
+            "agent_id": "python-dev",
+            "content": "Explain the persisted task state.",
+        },
+    )
+    assert sent.status_code == 200, sent.text
+    sent_body = sent.json()
+
+    # A fresh GET reconstructs both durable messages from the thread's store.
+    reloaded = studio_client.get(f"/api/studio/chat/{thread_id}/messages")
+    assert reloaded.status_code == 200
+    messages = reloaded.json()
+    assert [message["id"] for message in messages] == [
+        sent_body["user_message"]["id"],
+        sent_body["reply_message"]["id"],
+    ]
+    assert messages[0]["content"] == "Explain the persisted task state."
+    assert messages[1]["content"] == sent_body["reply_message"]["content"]
 
 
 # ---------------------------------------------------------------------------
