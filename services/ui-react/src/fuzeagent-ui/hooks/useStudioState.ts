@@ -654,10 +654,10 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
         assignedPods: payload.assignedPods ?? [],
         assignedAgentId: payload.assignedAgentId,
         assignedAgentName: payload.assignedAgentName,
-        status: 'running',
-        progress: 10,
+        status: 'pending',
+        progress: 0,
         branch: payload.branch ?? 'feat/agent-dispatch',
-        logs: [`[${now}] Dispatched task "${payload.title}"`],
+        logs: [`[${now}] Task was not started because the orchestrator is offline.`],
         createdAt: now,
         updatedAt: now,
       };
@@ -671,12 +671,15 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
         const finalTask = persisted?.id ? persisted : localTask;
         setTasks((prev) => [finalTask, ...prev.filter((t) => t.id !== finalTask.id)]);
         setBackendConnected(true);
-        showToast(`Dispatched task "${finalTask.title}".`, 'success');
+        showToast(
+          `Task "${finalTask.title}" was saved as pending. Runtime agent is not linked, so it was not started.`,
+          'warning'
+        );
         return finalTask;
       } catch {
         setTasks((prev) => [localTask, ...prev]);
         showToast(
-          `Task "${localTask.title}" queued locally (orchestrator offline).`,
+          `Task "${localTask.title}" was not started because the orchestrator is offline.`,
           'warning'
         );
         return localTask;
