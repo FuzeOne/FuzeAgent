@@ -1,4 +1,4 @@
-import { authHeader } from '../lib/security/client';
+import { authHeader, hostedTenantSelector } from '../lib/security/client';
 import { ORCHESTRATOR_API_BASE } from './studioApi';
 
 const API_ROOT = `${ORCHESTRATOR_API_BASE}/skillbuilder`;
@@ -50,9 +50,21 @@ export interface SkillListResponse {
 
 export interface SkillBuilderAvailability { enabled: boolean; flag: 'fuzeagent.skill-builder.enabled'; }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+function isTenantScopedPath(path: string): boolean {
+  return path === '/skills' || path.startsWith('/skills?') || path.startsWith('/skills/');
+}
+
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   for (const [key, value] of Object.entries(authHeader())) headers.set(key, value);
+  // The host bridge value is an untrusted tenant selector. Backend auth must
+  // verify it with FuzeFront Security before using the returned tenant ID.
+  // Strip caller-supplied values so only the host session can populate it.
+  headers.delete('X-Fuze-Tenant');
+  if (isTenantScopedPath(path)) {
+    const tenantSelector = hostedTenantSelector();
+    if (tenantSelector) headers.set('X-Fuze-Tenant', tenantSelector);
+  }
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(`${API_ROOT}${path}`, { ...init, headers });
   if (!response.ok) {

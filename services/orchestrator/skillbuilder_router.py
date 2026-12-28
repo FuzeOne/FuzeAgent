@@ -5,13 +5,14 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 try:
+    from . import fuze_security
     from .app_builds.flags import is_enabled
-    from .auth import CurrentUser, get_current_user
+    from .auth import CurrentUser, get_current_user, platform_security_enabled
     from .database import get_db_connection
     from .skillbuilder_document import (
         InvalidSkillDocument,
@@ -31,8 +32,9 @@ try:
         SkillBuilderStore,
     )
 except ImportError:  # pragma: no cover - flat imports for older test harnesses
+    import fuze_security
     from app_builds.flags import is_enabled
-    from auth import CurrentUser, get_current_user
+    from auth import CurrentUser, get_current_user, platform_security_enabled
     from database import get_db_connection
     from skillbuilder_document import (
         InvalidSkillDocument,
@@ -50,6 +52,63 @@ except ImportError:  # pragma: no cover - flat imports for older test harnesses
 
 router = APIRouter(prefix="/api/skillbuilder", tags=["skillbuilder"])
 FLAG_KEY = "fuzeagent.skill-builder.enabled"
+
+
+async def get_skillbuilder_current_user(
+    request: Request, user: CurrentUser = Depends(get_current_user)
+) -> CurrentUser:
+    """Resolve a verified tenant only for SkillBuilder requests.
+
+    The optional header is an untrusted selector. FuzeFront Security must prove
+    membership by returning an identity from ``/session?tenant=...`` before its
+    ``tenantId`` is used. If no selector is supplied, a sole active workspace is
+    resolved through the same proof endpoint; zero or multiple workspaces remain
+    tenantless and are rejected by the route's normal tenant guard.
+    """
+    if (
+        user is None
+        or user.tenant_id
+        or not user.token
+        or not platform_security_enabled()
+    ):
+        return user
+
+    selected_tenant = (request.headers.get("X-Fuze-Tenant") or "").strip()
+    try:
+        if selected_tenant:
+            expected_tenant = selected_tenant
+            identity = await fuze_security.get_session(
+                user.token,
+                tenant=expected_tenant,
+                raise_on_service_error=True,
+            )
+        else:
+            workspace_ids = await fuze_security.get_session_workspaces(
+                user.token, raise_on_service_error=True
+            )
+            if workspace_ids is None or len(workspace_ids) != 1:
+                return user
+            expected_tenant = workspace_ids[0]
+            identity = await fuze_security.get_session(
+                user.token,
+                tenant=expected_tenant,
+                raise_on_service_error=True,
+            )
+    except fuze_security.SecurityServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=503, detail="Tenant verification is unavailable"
+        ) from exc
+
+    if (
+        identity is None
+        or identity.userId != user.id
+        or identity.tenantId != expected_tenant
+    ):
+        return user
+    return CurrentUser.from_identity(identity, token=user.token)
+
+
+SKILL_USER_DEPENDENCY = Depends(get_skillbuilder_current_user)
 USER_DEPENDENCY = Depends(get_current_user)
 
 
@@ -264,7 +323,7 @@ async def custom_fields_catalog(user: CurrentUser = USER_DEPENDENCY) -> dict[str
 
 @router.post("/skills", status_code=201)
 async def create_skill(
-    payload: CreateSkill, response: Response, user: CurrentUser = USER_DEPENDENCY
+    payload: CreateSkill, response: Response, user: CurrentUser = SKILL_USER_DEPENDENCY
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -347,7 +406,7 @@ async def copy_skill(
     skill_id: UUID,
     response: Response,
     payload: CopySkill | None = None,
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -391,7 +450,7 @@ async def list_skills(
     scope: Literal["owned", "shared"] = "owned",
     cursor: str | None = None,
     limit: int = Query(default=50, ge=1, le=100),
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -502,7 +561,7 @@ async def list_skills(
 
 @router.get("/skills/{skill_id}")
 async def get_skill(
-    skill_id: UUID, response: Response, user: CurrentUser = USER_DEPENDENCY
+    skill_id: UUID, response: Response, user: CurrentUser = SKILL_USER_DEPENDENCY
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -518,7 +577,7 @@ async def get_skill(
 
 @router.get("/skills/{skill_id}/versions")
 async def list_versions(
-    skill_id: UUID, user: CurrentUser = USER_DEPENDENCY
+    skill_id: UUID, user: CurrentUser = SKILL_USER_DEPENDENCY
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -528,7 +587,7 @@ async def list_versions(
 
 @router.get("/skills/{skill_id}/events")
 async def list_skill_events(
-    skill_id: UUID, user: CurrentUser = USER_DEPENDENCY
+    skill_id: UUID, user: CurrentUser = SKILL_USER_DEPENDENCY
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -538,7 +597,7 @@ async def list_skill_events(
 
 @router.get("/skills/{skill_id}/versions/{version}")
 async def get_version(
-    skill_id: UUID, version: int, user: CurrentUser = USER_DEPENDENCY
+    skill_id: UUID, version: int, user: CurrentUser = SKILL_USER_DEPENDENCY
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -554,7 +613,7 @@ async def save_draft(
     skill_id: UUID,
     payload: DraftWrite,
     response: Response,
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -584,7 +643,7 @@ async def publish(
     skill_id: UUID,
     payload: RevisionWrite,
     response: Response,
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -613,7 +672,7 @@ async def restore(
     skill_id: UUID,
     payload: RestoreWrite,
     response: Response,
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})
@@ -674,7 +733,7 @@ async def archive(
     skill_id: UUID,
     payload: RevisionWrite,
     response: Response,
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     return await _transition(skill_id, payload, "archive", response, user)
 
@@ -684,14 +743,14 @@ async def unarchive(
     skill_id: UUID,
     payload: RevisionWrite,
     response: Response,
-    user: CurrentUser = USER_DEPENDENCY,
+    user: CurrentUser = SKILL_USER_DEPENDENCY,
 ) -> dict[str, Any]:
     return await _transition(skill_id, payload, "unarchive", response, user)
 
 
 @router.post("/skills/{skill_id}/delete", status_code=204)
 async def soft_delete(
-    skill_id: UUID, payload: RevisionWrite, user: CurrentUser = USER_DEPENDENCY
+    skill_id: UUID, payload: RevisionWrite, user: CurrentUser = SKILL_USER_DEPENDENCY
 ) -> Response:
     if not _enabled():
         return JSONResponse(status_code=503, content={"error": "feature_disabled"})

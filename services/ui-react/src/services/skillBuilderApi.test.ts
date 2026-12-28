@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { skillBuilderApi } from './skillBuilderApi';
+import { request, skillBuilderApi } from './skillBuilderApi';
 
 describe('SkillBuilder API contract', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__;
+  });
 
   it('reads runtime availability while the feature gate is off', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
@@ -13,6 +16,64 @@ describe('SkillBuilder API contract', () => {
       enabled: false, flag: 'fuzeagent.skill-builder.enabled',
     });
     expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/skillbuilder\/status$/);
+  });
+
+  it('forwards only the host session tenant as a selector hint for product requests', async () => {
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      session: { tenantId: 'tenant-from-host' },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await skillBuilderApi.list('owned');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toMatch(/\/api\/skillbuilder\/skills\?scope=owned$/);
+    expect(new Headers(init.headers).get('X-Fuze-Tenant')).toBe('tenant-from-host');
+  });
+
+  it('omits the tenant selector when the host session tenant is absent', async () => {
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = { session: {} };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await skillBuilderApi.list('owned');
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).has('X-Fuze-Tenant')).toBe(false);
+  });
+
+  it('replaces a forged tenant selector with the host session selector', async () => {
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      session: { tenantId: ' tenant-from-host ' },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await request('/skills?scope=owned', { headers: { 'X-Fuze-Tenant': 'tenant-forged' } });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).get('X-Fuze-Tenant')).toBe('tenant-from-host');
+  });
+
+  it('removes a forged tenant selector when the host session tenant is absent', async () => {
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = { session: {} };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await request('/skills?scope=owned', { headers: { 'X-Fuze-Tenant': 'tenant-forged' } });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).has('X-Fuze-Tenant')).toBe(false);
+  });
+
+  it('sends tenant selectors only to product endpoints, not status or catalog', async () => {
+    (window as unknown as Record<string, unknown>).__FRONTFUSE_CONTEXT__ = {
+      session: { tenantId: 'tenant-from-host' },
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ enabled: true, flag: 'fuzeagent.skill-builder.enabled' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await skillBuilderApi.availability();
+    await skillBuilderApi.customFieldCatalog();
+    await skillBuilderApi.list('owned');
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).has('X-Fuze-Tenant')).toBe(false);
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).has('X-Fuze-Tenant')).toBe(false);
+    expect(new Headers(fetchMock.mock.calls[2][1].headers).get('X-Fuze-Tenant')).toBe('tenant-from-host');
   });
 
   it('uses shared scope and the server copy endpoint with the selected version', async () => {
