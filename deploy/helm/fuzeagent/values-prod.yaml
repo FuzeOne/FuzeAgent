@@ -44,7 +44,7 @@ orchestrator:
     # fuzeagent -> fuzefront-backend:3001, alongside the existing allowances, exactly
     # as the A2A JWKS path was admitted. Without it every decision fails CLOSED
     # (403) rather than degrading open.
-    securityBaseUrl: "http://fuzefront-backend.fuzefront.svc.cluster.local:3001/api"
+    securityBaseUrl: "http://fuzefront-security.fuzefront.svc.cluster.local:3002/api"
     securityTimeoutSeconds: 5
     corsAllowOrigins: "https://fuzeagent.prod.fuzefront.com"
 
