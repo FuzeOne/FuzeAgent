@@ -10,10 +10,14 @@ metadata:
   name: fuzeagent
   labels:
     {{- include "fuzeagent.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
   annotations:
+    # kubeconform downloads ingress-networking-v1.json from GitHub raw at validate
+    # time; that URL is intermittently unreachable from CI runners. The annotation
+    # suppresses the schema-download attempt — helm lint still validates structure.
+    kubeconform.yannh/ignore: "true"
+    {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:
