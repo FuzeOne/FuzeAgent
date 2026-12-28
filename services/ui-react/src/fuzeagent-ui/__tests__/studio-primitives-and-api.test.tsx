@@ -227,4 +227,77 @@ describe('studioApi Contract Alignment & useStudioState Hook', () => {
 
     expect(result.current.humans.some((h) => h.id === 'human-elena-vance')).toBe(true);
   });
+
+  it('keeps an offline task dispatch pending instead of reporting it as running', async () => {
+    vi.spyOn(studioApi, 'bootstrap').mockRejectedValueOnce(new Error('offline'));
+    vi.spyOn(studioApi, 'createTask').mockRejectedValueOnce(new Error('offline'));
+
+    const { result } = renderHook(() => useStudioState('org_default'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let task;
+    await act(async () => {
+      task = await result.current.dispatchTask({
+        title: 'Synthetic team task',
+        description: 'Verify truthful offline status',
+        assignedAgentId: 'python-dev',
+      });
+    });
+
+    expect(task?.status).toBe('pending');
+    expect(task?.progress).toBe(0);
+    expect(task?.logs[0]).toContain('not started');
+    expect(result.current.toast?.message).toContain('was not started');
+  });
+
+  it('keeps a persisted Studio task pending when no runtime agent is linked', async () => {
+    const persistedTask = {
+      id: 'studio-task-unmapped',
+      title: 'Synthetic team task',
+      description: 'Verify unmapped runtime status',
+      priority: 'HIGH',
+      executionMode: 'Sequential Pipeline',
+      memoryScope: 'Tier 1-4 Full Hierarchy',
+      assignedPods: ['python-dev'],
+      assignedAgentId: 'python-dev',
+      status: 'pending',
+      progress: 0,
+      logs: [],
+      createdAt: '2026-12-28T00:00:00Z',
+      updatedAt: '2026-12-28T00:00:00Z',
+    };
+    vi.spyOn(studioApi, 'bootstrap').mockResolvedValueOnce({
+      organization_id: 'org_default',
+      squads: DEFAULT_SQUADS,
+      humans: DEFAULT_HUMAN_COUNTERPARTS,
+      agents: DEFAULT_STUDIO_AGENTS,
+      blueprints: DEFAULT_AGENT_TEMPLATES,
+      tasks: [],
+      stats: {},
+      storage_mode: 'postgres',
+    });
+    const createTaskSpy = vi
+      .spyOn(studioApi, 'createTask')
+      .mockResolvedValueOnce(persistedTask);
+
+    const { result } = renderHook(() => useStudioState('org_default'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let task;
+    await act(async () => {
+      task = await result.current.dispatchTask({
+        title: persistedTask.title,
+        description: persistedTask.description,
+        assignedAgentId: 'python-dev',
+        assignedPods: ['python-dev'],
+      });
+    });
+
+    expect(task?.id).toBe(persistedTask.id);
+    expect(task?.status).toBe('pending');
+    expect(task?.progress).toBe(0);
+    expect(result.current.toast?.message).toContain('Runtime agent is not linked');
+    expect(result.current.toast?.message).toContain('it was not started');
+    expect(createTaskSpy).toHaveBeenCalledTimes(1);
+  });
 });
