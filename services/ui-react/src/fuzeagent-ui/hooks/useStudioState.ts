@@ -10,12 +10,15 @@ import type {
   AgentEnvConfiguration,
   HumanCounterpart,
   StudioAgent,
+  StudioProject,
   StudioSquad,
 } from '../studioTypes';
 import { DEFAULT_AGENT_TEMPLATES } from '../../services/templateRegistry';
 import type { AgentBlueprintTemplate } from '../../services/templateRegistry';
 import { studioApi } from '../../services/studioApi';
 import type {
+  BootstrapRepoProjectPayload,
+  BootstrapRepoProjectResponse,
   CreateStudioTaskPayload,
   EnvValidationCheck,
   EnvValidationResult,
@@ -42,6 +45,7 @@ export interface UseStudioStateResult {
   agents: StudioAgent[];
   blueprints: AgentBlueprintTemplate[];
   tasks: StudioTaskRecord[];
+  projects: StudioProject[];
   storageMode: string;
   loading: boolean;
   syncing: boolean;
@@ -81,6 +85,10 @@ export interface UseStudioStateResult {
     progress?: number,
     logLine?: string
   ) => Promise<StudioTaskRecord | null>;
+  bootstrapRepoProject: (
+    payload: BootstrapRepoProjectPayload
+  ) => Promise<BootstrapRepoProjectResponse>;
+  deleteProject: (projectId: string) => Promise<void>;
 }
 
 function buildInitials(name: string): string {
@@ -215,6 +223,7 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
     DEFAULT_AGENT_TEMPLATES
   );
   const [tasks, setTasks] = useState<StudioTaskRecord[]>([]);
+  const [projects, setProjects] = useState<StudioProject[]>([]);
   const [storageMode, setStorageMode] = useState<string>('local-fallback');
   const [loading, setLoading] = useState<boolean>(true);
   const [syncing, setSyncing] = useState<boolean>(false);
@@ -280,6 +289,9 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
         }
         if (Array.isArray(data.tasks)) {
           setTasks(data.tasks);
+        }
+        if (Array.isArray(data.projects)) {
+          setProjects(data.projects);
         }
         setStorageMode(data.storage_mode || 'postgres');
         setBackendConnected(true);
@@ -728,6 +740,168 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
     []
   );
 
+  const bootstrapRepoProject = useCallback(
+    async (
+      payload: BootstrapRepoProjectPayload
+    ): Promise<BootstrapRepoProjectResponse> => {
+      const repoClean = payload.repo.trim();
+      const repoLeaf = repoClean.split('/').filter(Boolean).pop() || 'project';
+      const slug = repoLeaf
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      const projectName = payload.name?.trim() || repoLeaf;
+      const defaultBranch = payload.default_branch?.trim() || 'master';
+      const teamName = payload.team_name?.trim() || `${projectName} Team`;
+      const agentName = payload.agent_name?.trim() || 'General Coding Agent';
+      const ownerEmail = payload.owner_email?.trim() || '';
+      const claudeModel = payload.claude_model?.trim() || 'claude-sonnet-4-20250514';
+      const fuzekeysSecretRef =
+        payload.fuzekeys_secret_ref?.trim() ||
+        `fk_claude_oauth_${(ownerEmail || slug).replace(/[^a-z0-9]+/gi, '_').toLowerCase()}`;
+      const now = new Date().toISOString();
+
+      const localSquadId = `squad-${slug || Date.now()}`;
+      const localAgentId = `agent-${slug || 'coding'}-general`;
+      const localProjectId = `proj-${slug || Date.now()}`;
+
+      const localSquad: StudioSquad = {
+        id: localSquadId,
+        name: teamName,
+        domain: 'platform',
+        description:
+          payload.description?.trim() || `Dedicated engineering team for ${repoClean}`,
+        leadHumanId: humans[0]?.id ?? 'human-vp-eng',
+        teamBrainId: `brain_team_${slug || 'project'}`,
+        color: '#6366F1',
+      };
+
+      const imageTag = 'ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest';
+      const localAgent: StudioAgent = {
+        id: localAgentId,
+        humanName: agentName,
+        roleTitle: 'General Coding Agent',
+        technicalRole: `Autonomous Coding & PR Specialist (${repoClean})`,
+        squadId: localSquadId,
+        squadName: teamName,
+        functionalDomain: 'backend',
+        status: 'active',
+        currentTask: `Ready to develop & open PRs on ${repoClean} (${defaultBranch})`,
+        humanCounterpartId: humans[0]?.id ?? 'human-vp-eng',
+        colorTheme: '#6366F1',
+        paletteIndex: agentsRef.current.length % 5,
+        bio: `Dedicated coding agent for ${projectName} (${repoClean}) with FuzeKeys Vault identity ${ownerEmail || 'configured'}.`,
+        templateId: 'bp-python-senior',
+        imageTag,
+        model: claudeModel,
+        mountedBrainIds: ['brain_org_global', localSquad.teamBrainId, `brain_agent_${localAgentId}`],
+        tools: ['bash_sandbox', 'git_ops', 'pytest_runner', 'fuzekeys_vault'],
+        skills: ['fastapi-microservices', 'fuzefront-design-system', 'owasp-security'],
+        metrics: {
+          activeTasks: 0,
+          completedTasks: 0,
+          tokensToday: '0',
+          sandboxCpu: '0.2 / 2.0 vCPU',
+          sandboxMem: '512Mi / 4Gi',
+          ttlRemainingMin: 30,
+        },
+        envConfig: buildFallbackEnvConfig(localAgentId, agentName, claudeModel, imageTag),
+      };
+
+      const localProject: StudioProject = {
+        id: localProjectId,
+        name: projectName,
+        repo: repoClean,
+        defaultBranch,
+        description:
+          payload.description?.trim() || `Autonomous engineering workspace for ${repoClean}`,
+        squadId: localSquadId,
+        defaultAgentId: localAgentId,
+        ownerEmail,
+        fuzekeysSecretRef,
+        claudeModel,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      setSyncing(true);
+      try {
+        const result = await studioApi.bootstrapRepoProject({
+          ...payload,
+          repo: repoClean,
+          name: projectName,
+          default_branch: defaultBranch,
+          team_name: teamName,
+          agent_name: agentName,
+          owner_email: ownerEmail || undefined,
+          fuzekeys_secret_ref: payload.fuzekeys_secret_ref?.trim() || undefined,
+          claude_model: claudeModel,
+          organization_id: payload.organization_id ?? organizationId,
+        });
+        const finalProject = result.project ?? localProject;
+        const finalSquad = result.squad ?? localSquad;
+        const finalAgent = result.agent ?? localAgent;
+
+        setProjects((prev) => [
+          finalProject,
+          ...prev.filter((p) => p.id !== finalProject.id),
+        ]);
+        setSquads((prev) => [
+          ...prev.filter((s) => s.id !== finalSquad.id),
+          finalSquad,
+        ]);
+        setAgents((prev) => [
+          ...prev.filter((a) => a.id !== finalAgent.id),
+          finalAgent,
+        ]);
+        setBackendConnected(true);
+        showToast(
+          `Onboarded ${finalProject.name} with ${finalSquad.name} & ${finalAgent.humanName}.`,
+          'success'
+        );
+        return { project: finalProject, squad: finalSquad, agent: finalAgent };
+      } catch {
+        setProjects((prev) => [
+          localProject,
+          ...prev.filter((p) => p.id !== localProject.id),
+        ]);
+        setSquads((prev) => [
+          ...prev.filter((s) => s.id !== localSquad.id),
+          localSquad,
+        ]);
+        setAgents((prev) => [
+          ...prev.filter((a) => a.id !== localAgent.id),
+          localAgent,
+        ]);
+        showToast(
+          `Onboarded ${localProject.name} locally (orchestrator offline).`,
+          'warning'
+        );
+        return { project: localProject, squad: localSquad, agent: localAgent };
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [humans, organizationId, showToast]
+  );
+
+  const deleteProject = useCallback(
+    async (projectId: string): Promise<void> => {
+      setSyncing(true);
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+      try {
+        await studioApi.deleteProject(projectId);
+        setBackendConnected(true);
+        showToast('Project removed.', 'info');
+      } catch {
+        showToast('Project removed locally (orchestrator offline).', 'warning');
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [showToast]
+  );
+
   return {
     organizationId,
     squads,
@@ -735,6 +909,7 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
     agents,
     blueprints,
     tasks,
+    projects,
     storageMode,
     loading,
     syncing,
@@ -753,5 +928,7 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
     removeBlueprint,
     dispatchTask,
     updateTaskStatus,
+    bootstrapRepoProject,
+    deleteProject,
   };
 }

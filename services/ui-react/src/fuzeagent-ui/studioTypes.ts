@@ -8,6 +8,7 @@ export type StudioNavSection =
   | 'org-chart'
   | 'chat'
   | 'agents'
+  | 'projects'
   | 'coding'
   | 'templates'
   | 'env-setup'
@@ -16,6 +17,23 @@ export type StudioNavSection =
   | 'sandboxes'
   | 'personas'
   | 'escalations';
+
+export type StudioTabId = StudioNavSection;
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  repo: string;
+  defaultBranch: string;
+  description: string;
+  squadId: string;
+  defaultAgentId: string;
+  ownerEmail: string;
+  fuzekeysSecretRef: string;
+  claudeModel: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface HumanCounterpart {
   id: string;

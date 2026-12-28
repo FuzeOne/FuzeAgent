@@ -48,6 +48,11 @@ except ImportError:
     from kubernetes_sandbox_driver import k8s_sandbox_driver
 
 try:
+    from .fuzekeys_resolver import build_user_secret_ref, fuzekeys_resolver
+except ImportError:
+    from fuzekeys_resolver import build_user_secret_ref, fuzekeys_resolver
+
+try:
     from . import integrations_store
 except ImportError:
     try:
@@ -368,6 +373,17 @@ class CodingRunCreateRequest(BaseModel):
         default=None, description="Optional verification command to run before PR"
     )
     organization_id: str = Field(default=DEFAULT_ORG_ID)
+    project_id: Optional[str] = Field(
+        default=None, description="Optional Studio project identifier"
+    )
+    user_email: Optional[str] = Field(
+        default=None,
+        description="Optional user identity email for FuzeKeys vault secret resolution",
+    )
+    fuzekeys_secret_ref: Optional[str] = Field(
+        default=None,
+        description="Optional explicit FuzeKeys secret reference for Claude OAuth token",
+    )
 
     @field_validator("repo")
     @classmethod
@@ -608,11 +624,42 @@ async def _fetch_github_pr_status(
 
 async def _resolve_coding_credentials(
     organization_id: str,
+    user_email: Optional[str] = None,
+    fuzekeys_secret_ref: Optional[str] = None,
 ) -> Dict[str, str]:
-    """Resolve GitHub + Claude credentials from integrations_store with env fallbacks."""
+    """Resolve GitHub + Claude credentials from FuzeKeys, integrations_store, and env fallbacks."""
     github_token = ""
     claude_oauth_token = ""
     anthropic_api_key = ""
+    claude_credential_source = ""
+
+    normalized_email = (user_email or "").strip().lower()
+    explicit_ref = (fuzekeys_secret_ref or "").strip() or None
+
+    if normalized_email or explicit_ref:
+        fuzekeys_resolver.reset_last_resolution_source()
+        try:
+            resolved_user_token = await fuzekeys_resolver.resolve_user_secret(
+                user_email=normalized_email,
+                secret_name="claude-oauth-token",
+                key_name="CLAUDE_CODE_OAUTH_TOKEN",
+                org_id=organization_id,
+                secret_ref=explicit_ref,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning(
+                "FuzeKeys user Claude credential resolution failed (%s)",
+                type(exc).__name__,
+            )
+            resolved_user_token = None
+
+        if resolved_user_token and str(resolved_user_token).strip():
+            claude_oauth_token = str(resolved_user_token).strip()
+            claude_credential_source = (
+                fuzekeys_resolver.get_last_resolution_source() or "fuzekeys"
+            )
 
     if integrations_store is not None:
         try:
@@ -628,33 +675,51 @@ async def _resolve_coding_credentials(
                 "Failed to load GitHub integration secret (%s)", type(exc).__name__
             )
 
-        try:
-            claude_record = await integrations_store.get_integration_secret(
-                organization_id, "claude"
-            )
-            if isinstance(claude_record, dict):
-                claude_oauth_token, anthropic_api_key = _extract_claude_creds(
-                    claude_record
+        if not claude_oauth_token and not anthropic_api_key:
+            try:
+                claude_record = await integrations_store.get_integration_secret(
+                    organization_id, "claude"
                 )
-            elif isinstance(claude_record, str) and claude_record.strip():
-                val = claude_record.strip()
-                if val.startswith("sk-ant-oat"):
-                    claude_oauth_token = val
-                else:
-                    anthropic_api_key = val
-        except Exception as exc:
-            logger.warning(
-                "Failed to load Claude integration secret (%s)", type(exc).__name__
-            )
+                if isinstance(claude_record, dict):
+                    claude_oauth_token, anthropic_api_key = _extract_claude_creds(
+                        claude_record
+                    )
+                elif isinstance(claude_record, str) and claude_record.strip():
+                    val = claude_record.strip()
+                    if val.startswith("sk-ant-oat"):
+                        claude_oauth_token = val
+                    else:
+                        anthropic_api_key = val
+                if claude_oauth_token or anthropic_api_key:
+                    record_src = (
+                        str(claude_record.get("source") or "")
+                        if isinstance(claude_record, dict)
+                        else ""
+                    )
+                    claude_credential_source = (
+                        "env" if record_src == "cluster_env" else "integrations_vault"
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to load Claude integration secret (%s)", type(exc).__name__
+                )
 
     if not github_token:
         github_token = (
             os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
         ).strip()
     if not claude_oauth_token:
-        claude_oauth_token = (os.getenv("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+        env_oauth = (os.getenv("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+        if env_oauth:
+            claude_oauth_token = env_oauth
+            if not claude_credential_source:
+                claude_credential_source = "env"
     if not anthropic_api_key:
-        anthropic_api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
+        env_api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
+        if env_api_key:
+            anthropic_api_key = env_api_key
+            if not claude_credential_source:
+                claude_credential_source = "env"
 
     missing: List[str] = []
     if not github_token:
@@ -677,6 +742,7 @@ async def _resolve_coding_credentials(
         "github_token": github_token,
         "claude_code_oauth_token": claude_oauth_token,
         "anthropic_api_key": anthropic_api_key,
+        "claude_credential_source": claude_credential_source or "env",
     }
 
 
@@ -889,7 +955,17 @@ async def _execute_in_orchestrator_worker(
 async def create_coding_run(req: CodingRunCreateRequest) -> Dict[str, Any]:
     """Launch a new autonomous Claude SDK coding + GitHub PR run."""
     org_id = req.organization_id or DEFAULT_ORG_ID
-    creds = await _resolve_coding_credentials(org_id)
+    effective_user_email = (req.user_email or "").strip().lower() or None
+    effective_secret_ref = (req.fuzekeys_secret_ref or "").strip() or None
+    creds = await _resolve_coding_credentials(
+        org_id,
+        user_email=effective_user_email,
+        fuzekeys_secret_ref=effective_secret_ref,
+    )
+    if not effective_secret_ref and effective_user_email:
+        effective_secret_ref = build_user_secret_ref(
+            effective_user_email, "claude-oauth-token"
+        )
 
     run_id = f"run-{secrets.token_hex(6)}"
     slug = _slugify(req.title)
@@ -906,6 +982,10 @@ async def create_coding_run(req: CodingRunCreateRequest) -> Dict[str, Any]:
     initial_run: Dict[str, Any] = {
         "id": run_id,
         "organization_id": org_id,
+        "project_id": req.project_id,
+        "user_email": effective_user_email,
+        "fuzekeys_secret_ref": effective_secret_ref,
+        "claude_credential_source": creds.get("claude_credential_source"),
         "repo": req.repo,
         "base_branch": req.base_branch,
         "branch": feature_branch,
@@ -1140,6 +1220,9 @@ async def retry_coding_run(
             else existing.get("test_command")
         ),
         organization_id=str(existing.get("organization_id") or DEFAULT_ORG_ID),
+        project_id=existing.get("project_id"),
+        user_email=existing.get("user_email"),
+        fuzekeys_secret_ref=existing.get("fuzekeys_secret_ref"),
     )
 
     new_run = await create_coding_run(retry_req)

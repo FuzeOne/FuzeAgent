@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Literal, Optional, Union
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 try:
     from anthropic import AsyncAnthropic
@@ -381,6 +381,68 @@ class ChatSendRequest(BaseModel):
     mention_agent_ids: Optional[List[str]] = None
     agent_id: Optional[str] = None
     organization_id: str = Field(default=studio_store.DEFAULT_ORG_ID)
+
+
+_REPO_SLUG_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_GENERAL_CODING_AGENT_IMAGE = (
+    "ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest"
+)
+
+
+def _validate_repo_slug(value: str) -> str:
+    cleaned = value.strip()
+    if ".." in cleaned or not _REPO_SLUG_PATTERN.match(cleaned):
+        raise ValueError(
+            "repo must match 'owner/repo' using only alphanumeric, '.', '_', '-' "
+            "and must not contain '..'"
+        )
+    owner, repo_name = cleaned.split("/", 1)
+    if owner in (".", "..") or repo_name in (".", ".."):
+        raise ValueError("repo owner and name cannot be '.' or '..'")
+    return cleaned
+
+
+class StudioProjectModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=200)
+    repo: str = Field(..., min_length=3, max_length=200)
+    defaultBranch: str = Field(default="main", min_length=1, max_length=120)
+    description: str = Field(default="")
+    squadId: Optional[str] = None
+    defaultAgentId: Optional[str] = None
+    ownerEmail: Optional[str] = None
+    fuzekeysSecretRef: Optional[str] = None
+    claudeModel: str = Field(default="claude-sonnet-4-20250514")
+    createdAt: Optional[str] = None
+    updatedAt: Optional[str] = None
+
+    @field_validator("repo")
+    @classmethod
+    def validate_repo(cls, value: str) -> str:
+        return _validate_repo_slug(value)
+
+
+class ProjectBootstrapRepoRequest(BaseModel):
+    repo: str = Field(..., min_length=3, max_length=200)
+    name: Optional[str] = Field(default=None, max_length=200)
+    default_branch: str = Field(default="main", min_length=1, max_length=120)
+    description: str = Field(default="")
+    team_name: Optional[str] = Field(default=None, max_length=200)
+    agent_name: str = Field(
+        default="General Coding Agent", min_length=1, max_length=200
+    )
+    owner_email: Optional[str] = Field(default=None, max_length=254)
+    fuzekeys_secret_ref: Optional[str] = Field(default=None, max_length=200)
+    claude_model: str = Field(
+        default="claude-sonnet-4-20250514", min_length=1, max_length=120
+    )
+
+    @field_validator("repo")
+    @classmethod
+    def validate_repo(cls, value: str) -> str:
+        return _validate_repo_slug(value)
 
 
 # ---------------------------------------------------------------------------
@@ -1358,6 +1420,177 @@ async def delete_blueprint(
             status_code=404, detail=f"Blueprint '{blueprint_id}' not found"
         )
     return {"status": "deleted", "id": blueprint_id}
+
+
+# ---------------------------------------------------------------------------
+# 5b. Projects CRUD & Repo Bootstrap
+# ---------------------------------------------------------------------------
+
+
+@router.get("/projects", summary="List Studio Projects")
+async def list_projects(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_projects(organization_id=organization_id)
+
+
+@router.post("/projects", summary="Create Studio Project")
+async def create_project(
+    payload: StudioProjectModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.upsert_project(
+        payload.model_dump(exclude_none=True), organization_id=organization_id
+    )
+
+
+@router.post(
+    "/projects/bootstrap-repo",
+    summary="Bootstrap Project, Team Squad & General Coding Agent for a Repository",
+)
+async def bootstrap_project_repo(
+    payload: ProjectBootstrapRepoRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    repo_name = payload.repo.split("/", 1)[1]
+    project_name = (payload.name or "").strip() or repo_name
+    squad_name = (payload.team_name or "").strip() or f"{project_name} Team"
+    agent_name = payload.agent_name.strip() or "General Coding Agent"
+    owner_email = (payload.owner_email or "").strip()
+    claude_model = payload.claude_model.strip() or "claude-sonnet-4-20250514"
+    slug = re.sub(r"[^a-z0-9]+", "_", payload.repo.lower()).strip("_") or "repo"
+    secret_ref = (
+        payload.fuzekeys_secret_ref or ""
+    ).strip() or f"fk_sec_claude_oauth_{slug}"
+    team_brain_id = f"brain_team_{slug}"
+
+    squad_model = StudioSquadModel(
+        name=squad_name,
+        domain="platform",
+        description=payload.description or f"Autonomous engineering team for {payload.repo}",
+        leadHumanId="human-vp-eng",
+        teamBrainId=team_brain_id,
+        color="#3B82F6",
+    )
+    squad = await studio_store.upsert_squad(
+        squad_model.model_dump(exclude_none=True), organization_id=organization_id
+    )
+
+    enabled_tools = ["bash_sandbox", "git_ops", "pytest_runner", "fuzekeys_vault"]
+    enabled_skills = [
+        "fastapi-microservices",
+        "fuzefront-design-system",
+        "owasp-security",
+    ]
+    env_config = AgentEnvConfigurationModel(
+        imageTemplateId="python-dev",
+        imageUri=_GENERAL_CODING_AGENT_IMAGE,
+        model=claude_model,
+        temperature=0.2,
+        networkIsolation="fuzefront-internal",
+        envVars={
+            "TARGET_REPO": payload.repo,
+            "BASE_BRANCH": payload.default_branch,
+            "FUZEKEYS_USER_EMAIL": owner_email,
+            "CLAUDE_MODEL": claude_model,
+        },
+        secretBindings=[
+            SecretBindingModel(
+                keyName="CLAUDE_CODE_OAUTH_TOKEN",
+                secretRef=secret_ref,
+                description="FuzeKeys-managed Claude Code OAuth token",
+            )
+        ],
+        memory=AgentMemoryConfigModel(
+            orgBrainEnabled=True,
+            crossFunctionalBrainId="brain_cross_backend",
+            teamBrainId=team_brain_id,
+            agentPersonaBrainId="",
+        ),
+        tools=[
+            AgentToolConfigModel(**tool)
+            for tool in studio_store._create_tools(enabled_tools)
+        ],
+        skills=[
+            AgentSkillConfigModel(**skill)
+            for skill in studio_store._create_skills(enabled_skills)
+        ],
+        systemPrompt=(
+            f"You are {agent_name}, Autonomous Full-Stack Coding Engineer assigned to "
+            f"{payload.repo} (branch {payload.default_branch}). Deliver clean, "
+            "tested changes and never expose credentials."
+        ),
+    )
+    agent_model = StudioAgentModel(
+        humanName=agent_name,
+        roleTitle="Autonomous Full-Stack Coding Engineer",
+        technicalRole="General Coding Agent",
+        squadId=squad["id"],
+        squadName=squad["name"],
+        functionalDomain="backend",
+        status="active",
+        currentTask=f"Ready to code on {payload.repo} ({payload.default_branch})",
+        humanCounterpartId="human-vp-eng",
+        colorTheme="#3B82F6",
+        bio=payload.description or f"General Coding Agent assigned to {payload.repo}.",
+        templateId="bp-general-coding-agent",
+        imageTag=_GENERAL_CODING_AGENT_IMAGE,
+        model=claude_model,
+        mountedBrainIds=["brain_org_global", "brain_cross_backend", team_brain_id],
+        tools=enabled_tools,
+        skills=enabled_skills,
+        envConfig=env_config,
+    )
+    agent = await studio_store.upsert_agent(
+        agent_model.model_dump(exclude_none=True), organization_id=organization_id
+    )
+
+    project_model = StudioProjectModel(
+        name=project_name,
+        repo=payload.repo,
+        defaultBranch=payload.default_branch,
+        description=payload.description or f"Project workspace for {payload.repo}",
+        squadId=squad["id"],
+        defaultAgentId=agent["id"],
+        ownerEmail=owner_email or None,
+        fuzekeysSecretRef=secret_ref,
+        claudeModel=claude_model,
+    )
+    project = await studio_store.upsert_project(
+        project_model.model_dump(exclude_none=True), organization_id=organization_id
+    )
+
+    return {
+        "project": project,
+        "squad": squad,
+        "agent": agent,
+    }
+
+
+@router.put("/projects/{project_id}", summary="Update Studio Project")
+async def update_project(
+    project_id: str,
+    payload: StudioProjectModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    data = payload.model_dump(exclude_none=True)
+    data["id"] = project_id
+    return await studio_store.upsert_project(data, organization_id=organization_id)
+
+
+@router.delete("/projects/{project_id}", summary="Delete Studio Project")
+async def delete_project(
+    project_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    deleted = await studio_store.delete_project(
+        project_id, organization_id=organization_id
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=404, detail=f"Project '{project_id}' not found"
+        )
+    return {"status": "deleted", "id": project_id}
 
 
 # ---------------------------------------------------------------------------

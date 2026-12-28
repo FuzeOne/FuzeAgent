@@ -17,6 +17,9 @@ export type { AgentEnvSetupStudioProps } from './AgentEnvSetupStudio';
 export { IntegrationsAndCodingStudio } from './IntegrationsAndCodingStudio';
 export type { IntegrationsAndCodingStudioProps } from './IntegrationsAndCodingStudio';
 
+export { ProjectsWorkspace } from './ProjectsWorkspace';
+export type { ProjectsWorkspaceProps } from './ProjectsWorkspace';
+
 export { CommandPalette } from './CommandPalette';
 export type { CommandPaletteProps } from './CommandPalette';
 

@@ -2,12 +2,13 @@
 PostgreSQL-backed Studio 3.0 persistence store with graceful in-memory fallback.
 
 Stores squads, human counterparts, studio agents, agent blueprint templates,
-orchestrated tasks, and chat thread messages across 6 JSONB tables:
+orchestrated tasks, studio projects, and chat thread messages across JSONB tables:
   - studio_squads
   - studio_humans
   - studio_agents
   - studio_blueprints
   - studio_tasks
+  - studio_projects
   - studio_chat_messages
   - studio_chat_thread_clears
 
@@ -49,6 +50,7 @@ _ENTITY_TABLES: Dict[str, str] = {
     "agents": "studio_agents",
     "blueprints": "studio_blueprints",
     "tasks": "studio_tasks",
+    "projects": "studio_projects",
 }
 
 _tables_ready: bool = False
@@ -998,7 +1000,65 @@ DEFAULT_BLUEPRINTS: List[Dict[str, Any]] = [
         "defaultModel": "claude-sonnet-4-20250514",
         "defaultTemperature": 0.1,
     },
+    {
+        "id": "bp-general-coding-agent",
+        "name": "General Coding Agent",
+        "role": "Autonomous Full-Stack Coding Engineer",
+        "category": "development",
+        "description": (
+            "Autonomous full-stack coding engineer that clones a target repository, "
+            "implements features and fixes, runs test suites, and opens pull requests "
+            "using FuzeKeys-managed Claude Code credentials."
+        ),
+        "image": "ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest",
+        "imageTemplateId": "python-dev",
+        "imageTemplateName": "General Coding Agent Runtime",
+        "networkPolicy": "fuzefront-internal",
+        "connectors": [
+            {
+                "id": "conn-github",
+                "name": "GitHub Enterprise",
+                "type": "github",
+                "description": "Clone repositories, push branches & open pull requests",
+            },
+        ],
+        "brains": [
+            {
+                "id": "brain-wiki",
+                "name": "Engineering Wiki & Architecture Docs",
+                "category": "engineering",
+                "documentCount": 42,
+            },
+        ],
+        "defaultGoal": (
+            "Implement requested repository changes cleanly with automated tests, "
+            "lint compliance, and zero secret exposure."
+        ),
+        "defaultBackstory": (
+            "You are an autonomous full-stack coding engineer fluent in backend, "
+            "frontend, infrastructure, and automated testing."
+        ),
+        "systemPrompt": (
+            "You are the General Coding Agent in FuzeAgent. Inspect the target "
+            "repository, deliver well-tested changes, and never expose credentials."
+        ),
+        "tools": [
+            "bash_sandbox",
+            "git_ops",
+            "pytest_runner",
+            "fuzekeys_vault",
+        ],
+        "skills": [
+            "fastapi-microservices",
+            "fuzefront-design-system",
+            "owasp-security",
+        ],
+        "defaultModel": "claude-sonnet-4-20250514",
+        "defaultTemperature": 0.2,
+    },
 ]
+
+DEFAULT_PROJECTS: List[Dict[str, Any]] = []
 
 DEFAULT_TASKS: List[Dict[str, Any]] = [
     {
@@ -1383,6 +1443,7 @@ _SEED_BY_ENTITY: Dict[str, List[Dict[str, Any]]] = {
     "agents": DEFAULT_STUDIO_AGENTS,
     "blueprints": DEFAULT_BLUEPRINTS,
     "tasks": DEFAULT_TASKS,
+    "projects": DEFAULT_PROJECTS,
 }
 
 
@@ -1391,16 +1452,21 @@ _SEED_BY_ENTITY: Dict[str, List[Dict[str, Any]]] = {
 # ---------------------------------------------------------------------------
 
 _MEM_STORE: Dict[str, Dict[str, Any]] = {}
+_MEM_PROJECTS: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
 
 def _ensure_mem_org(organization_id: str) -> Dict[str, Any]:
     if organization_id not in _MEM_STORE:
+        _MEM_PROJECTS[organization_id] = {
+            p["id"]: copy.deepcopy(p) for p in DEFAULT_PROJECTS
+        }
         _MEM_STORE[organization_id] = {
             "squads": {s["id"]: copy.deepcopy(s) for s in DEFAULT_SQUADS},
             "humans": {h["id"]: copy.deepcopy(h) for h in DEFAULT_HUMAN_COUNTERPARTS},
             "agents": {a["id"]: copy.deepcopy(a) for a in DEFAULT_STUDIO_AGENTS},
             "blueprints": {b["id"]: copy.deepcopy(b) for b in DEFAULT_BLUEPRINTS},
             "tasks": {t["id"]: copy.deepcopy(t) for t in DEFAULT_TASKS},
+            "projects": _MEM_PROJECTS[organization_id],
             "chat": {
                 tid: copy.deepcopy(msgs) for tid, msgs in DEFAULT_CHAT_MESSAGES.items()
             },
@@ -1412,6 +1478,7 @@ def reset_in_memory_store(reset_db_probe: bool = False) -> None:
     """Reset the in-memory fallback store (primarily for tests)."""
     global _tables_ready, _db_unavailable_until, _last_storage_mode
     _MEM_STORE.clear()
+    _MEM_PROJECTS.clear()
     if reset_db_probe:
         _tables_ready = False
         _db_unavailable_until = 0.0
@@ -1463,6 +1530,14 @@ async def _ensure_studio_tables(conn: Any) -> None:
         """)
     await conn.execute("""
         CREATE TABLE IF NOT EXISTS studio_tasks (
+            id TEXT PRIMARY KEY,
+            organization_id TEXT NOT NULL,
+            payload JSONB NOT NULL,
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """)
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS studio_projects (
             id TEXT PRIMARY KEY,
             organization_id TEXT NOT NULL,
             payload JSONB NOT NULL,
@@ -1526,6 +1601,7 @@ _SQL_COUNT: Dict[str, str] = {
     "agents": "SELECT COUNT(*) FROM studio_agents WHERE organization_id = $1",
     "blueprints": "SELECT COUNT(*) FROM studio_blueprints WHERE organization_id = $1",
     "tasks": "SELECT COUNT(*) FROM studio_tasks WHERE organization_id = $1",
+    "projects": "SELECT COUNT(*) FROM studio_projects WHERE organization_id = $1",
 }
 
 _SQL_SEED_INSERT: Dict[str, str] = {
@@ -1549,6 +1625,10 @@ _SQL_SEED_INSERT: Dict[str, str] = {
         "INSERT INTO studio_tasks (id, organization_id, payload, updated_at) "
         "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
     ),
+    "projects": (
+        "INSERT INTO studio_projects (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
 }
 
 _SQL_LIST: Dict[str, str] = {
@@ -1557,6 +1637,7 @@ _SQL_LIST: Dict[str, str] = {
     "agents": "SELECT payload FROM studio_agents WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "blueprints": "SELECT payload FROM studio_blueprints WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "tasks": "SELECT payload FROM studio_tasks WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "projects": "SELECT payload FROM studio_projects WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
 }
 
 _SQL_GET: Dict[str, str] = {
@@ -1565,6 +1646,7 @@ _SQL_GET: Dict[str, str] = {
     "agents": "SELECT payload FROM studio_agents WHERE id = $1 AND organization_id = $2",
     "blueprints": "SELECT payload FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
     "tasks": "SELECT payload FROM studio_tasks WHERE id = $1 AND organization_id = $2",
+    "projects": "SELECT payload FROM studio_projects WHERE id = $1 AND organization_id = $2",
 }
 
 _SQL_UPSERT: Dict[str, str] = {
@@ -1598,6 +1680,12 @@ _SQL_UPSERT: Dict[str, str] = {
         "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
         "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
     ),
+    "projects": (
+        "INSERT INTO studio_projects (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
 }
 
 _SQL_DELETE: Dict[str, str] = {
@@ -1606,6 +1694,7 @@ _SQL_DELETE: Dict[str, str] = {
     "agents": "DELETE FROM studio_agents WHERE id = $1 AND organization_id = $2",
     "blueprints": "DELETE FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
     "tasks": "DELETE FROM studio_tasks WHERE id = $1 AND organization_id = $2",
+    "projects": "DELETE FROM studio_projects WHERE id = $1 AND organization_id = $2",
 }
 
 
@@ -1769,12 +1858,13 @@ async def _delete_entity(
 
 
 async def bootstrap_studio(organization_id: str = DEFAULT_ORG_ID) -> Dict[str, Any]:
-    """Return full Studio 3.0 state (squads, humans, agents, blueprints, tasks, stats)."""
+    """Return full Studio 3.0 state (squads, humans, agents, blueprints, tasks, projects, stats)."""
     squads, storage_mode = await _list_entity("squads", organization_id)
     humans, _ = await _list_entity("humans", organization_id)
     agents, _ = await _list_entity("agents", organization_id)
     blueprints, _ = await _list_entity("blueprints", organization_id)
     tasks, _ = await _list_entity("tasks", organization_id)
+    projects, _ = await _list_entity("projects", organization_id)
 
     active_agents = sum(1 for a in agents if a.get("status") in ("active", "executing"))
     active_tasks = sum(
@@ -1789,6 +1879,7 @@ async def bootstrap_studio(organization_id: str = DEFAULT_ORG_ID) -> Dict[str, A
         "agents": agents,
         "blueprints": blueprints,
         "tasks": tasks,
+        "projects": projects,
         "stats": {
             "squadsCount": len(squads),
             "humansCount": len(humans),
@@ -1798,6 +1889,7 @@ async def bootstrap_studio(organization_id: str = DEFAULT_ORG_ID) -> Dict[str, A
             "tasksCount": len(tasks),
             "activeTasksCount": active_tasks,
             "completedTasksCount": completed_tasks,
+            "projectsCount": len(projects),
         },
         "storage_mode": storage_mode,
     }
@@ -2097,6 +2189,41 @@ async def delete_blueprint(
     blueprint_id: str, organization_id: str = DEFAULT_ORG_ID
 ) -> bool:
     return await _delete_entity("blueprints", blueprint_id, organization_id)
+
+
+# ---------------------------------------------------------------------------
+# Public CRUD API — Projects
+# ---------------------------------------------------------------------------
+
+
+async def list_projects(
+    organization_id: str = DEFAULT_ORG_ID,
+) -> List[Dict[str, Any]]:
+    items, _ = await _list_entity("projects", organization_id)
+    return items
+
+
+async def get_project(
+    project_id: str, organization_id: str = DEFAULT_ORG_ID
+) -> Optional[Dict[str, Any]]:
+    return await _get_entity("projects", project_id, organization_id)
+
+
+async def upsert_project(
+    project_data: Dict[str, Any], organization_id: str = DEFAULT_ORG_ID
+) -> Dict[str, Any]:
+    record = copy.deepcopy(project_data)
+    now = _utc_now_iso()
+    if not record.get("createdAt"):
+        record["createdAt"] = now
+    record["updatedAt"] = now
+    return await _upsert_entity("projects", record, "proj", organization_id)
+
+
+async def delete_project(
+    project_id: str, organization_id: str = DEFAULT_ORG_ID
+) -> bool:
+    return await _delete_entity("projects", project_id, organization_id)
 
 
 # ---------------------------------------------------------------------------

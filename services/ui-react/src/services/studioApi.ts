@@ -5,6 +5,7 @@ import type {
   AgentEnvConfiguration,
   HumanCounterpart,
   StudioAgent,
+  StudioProject,
   StudioSquad,
 } from '../fuzeagent-ui/studioTypes';
 import type {
@@ -96,8 +97,28 @@ export interface StudioBootstrapResponse {
   agents: StudioAgent[];
   blueprints: AgentBlueprintTemplate[];
   tasks: StudioTaskRecord[];
+  projects?: StudioProject[];
   stats: StudioStats;
   storage_mode: string;
+}
+
+export interface BootstrapRepoProjectPayload {
+  repo: string;
+  name?: string;
+  default_branch?: string;
+  description?: string;
+  team_name?: string;
+  agent_name?: string;
+  owner_email?: string;
+  fuzekeys_secret_ref?: string;
+  claude_model?: string;
+  organization_id?: string;
+}
+
+export interface BootstrapRepoProjectResponse {
+  project: StudioProject;
+  squad: StudioSquad;
+  agent: StudioAgent;
 }
 
 export interface EnvValidationCheck {
@@ -386,6 +407,8 @@ export interface ConnectClaudeCredentialPayload {
   model?: string;
   organization_id?: string;
   verify?: boolean;
+  user_email?: string;
+  store_in_fuzekeys?: boolean;
 }
 
 export interface ClaudeConnectionTestResponse {
@@ -411,6 +434,9 @@ export interface LaunchCodingRunPayload {
   execution_target?: 'k8s-sandbox' | 'orchestrator-worker';
   test_command?: string;
   organization_id?: string;
+  project_id?: string;
+  user_email?: string;
+  fuzekeys_secret_ref?: string;
 }
 
 export interface RetryCodingRunPayload {
@@ -1134,5 +1160,33 @@ export const studioApi = {
       `/coding/runs/${encodeURIComponent(runId)}/pr-status`
     );
     return res.data;
+  },
+
+  // Studio Repository Projects (Repo + Team + General Coding Agent + FuzeKeys Identity)
+  async listProjects(organizationId = 'org_default'): Promise<StudioProject[]> {
+    const res = await studioHttp.get('/studio/projects', {
+      params: { organization_id: organizationId },
+    });
+    return extractList<StudioProject>(res.data, 'projects');
+  },
+
+  async bootstrapRepoProject(
+    payload: BootstrapRepoProjectPayload
+  ): Promise<BootstrapRepoProjectResponse> {
+    const res = await studioHttp.post<BootstrapRepoProjectResponse>(
+      '/studio/projects/bootstrap-repo',
+      {
+        organization_id: payload.organization_id ?? 'org_default',
+        ...payload,
+      }
+    );
+    return res.data;
+  },
+
+  async deleteProject(projectId: string): Promise<{ deleted: boolean; id: string }> {
+    const res = await studioHttp.delete<{ deleted?: boolean; id?: string }>(
+      `/studio/projects/${encodeURIComponent(projectId)}`
+    );
+    return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? projectId };
   },
 };

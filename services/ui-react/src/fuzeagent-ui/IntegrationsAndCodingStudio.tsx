@@ -38,7 +38,7 @@ import type {
   IntegrationsStatusResponse,
   RetryCodingRunPayload,
 } from '../services/studioApi';
-import type { StudioAgent } from './studioTypes';
+import type { StudioAgent, StudioProject } from './studioTypes';
 import {
   AgentAvatar,
   EmptyState,
@@ -55,6 +55,7 @@ import './studio.css';
 export interface IntegrationsAndCodingStudioProps {
   agents: StudioAgent[];
   organizationId?: string;
+  prefillProject?: StudioProject | null;
 }
 
 type GitHubAuthTab = 'oauth' | 'device' | 'pat';
@@ -224,6 +225,7 @@ function shortenImageTag(imageTag?: string): string {
 export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioProps> = ({
   agents,
   organizationId = 'org_default',
+  prefillProject = null,
 }) => {
   const [status, setStatus] = useState<IntegrationsStatusResponse | null>(null);
   const [isLoadingStatus, setIsLoadingStatus] = useState<boolean>(true);
@@ -252,6 +254,10 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
   const [claudeOAuthInput, setClaudeOAuthInput] = useState<string>('');
   const [claudeApiKeyInput, setClaudeApiKeyInput] = useState<string>('');
   const [claudeSetupModel, setClaudeSetupModel] = useState<string>(DEFAULT_CLAUDE_MODEL);
+  const [claudeUserEmail, setClaudeUserEmail] = useState<string>(
+    prefillProject?.ownerEmail || ''
+  );
+  const [storeInFuzeKeys, setStoreInFuzeKeys] = useState<boolean>(true);
   const [isConnectingClaude, setIsConnectingClaude] = useState<boolean>(false);
   const [isTestingClaude, setIsTestingClaude] = useState<boolean>(false);
   const [claudeTestResult, setClaudeTestResult] = useState<ClaudeConnectionTestResponse | null>(
@@ -260,11 +266,15 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
   const [isDisconnectingClaude, setIsDisconnectingClaude] = useState<boolean>(false);
 
   // Autonomous PR launcher form state
-  const [targetRepo, setTargetRepo] = useState<string>(DEFAULT_REPO);
-  const [baseBranch, setBaseBranch] = useState<string>('main');
-  const [selectedAgentId, setSelectedAgentId] = useState<string>(agents[0]?.id || 'python-dev');
+  const [targetRepo, setTargetRepo] = useState<string>(prefillProject?.repo || DEFAULT_REPO);
+  const [baseBranch, setBaseBranch] = useState<string>(prefillProject?.defaultBranch || 'main');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(
+    prefillProject?.defaultAgentId || agents[0]?.id || 'python-dev'
+  );
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>('k8s-sandbox');
-  const [runModel, setRunModel] = useState<string>(DEFAULT_CLAUDE_MODEL);
+  const [runModel, setRunModel] = useState<string>(
+    prefillProject?.claudeModel || DEFAULT_CLAUDE_MODEL
+  );
   const [prTitle, setPrTitle] = useState<string>('');
   const [testCommand, setTestCommand] = useState<string>('');
   const [featurePrompt, setFeaturePrompt] = useState<string>('');
@@ -293,10 +303,24 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
 
   // Keep selectedAgentId aligned if agents prop updates
   useEffect(() => {
-    if (agents.length > 0 && !agents.some((agent) => agent.id === selectedAgentId)) {
+    if (
+      agents.length > 0 &&
+      !agents.some((agent) => agent.id === selectedAgentId) &&
+      !(prefillProject?.defaultAgentId && selectedAgentId === prefillProject.defaultAgentId)
+    ) {
       setSelectedAgentId(agents[0].id);
     }
-  }, [agents, selectedAgentId]);
+  }, [agents, prefillProject?.defaultAgentId, selectedAgentId]);
+
+  // Pre-populate launcher & FuzeKeys identity when jumped from ProjectsWorkspace
+  useEffect(() => {
+    if (!prefillProject) return;
+    if (prefillProject.repo) setTargetRepo(prefillProject.repo);
+    if (prefillProject.defaultBranch) setBaseBranch(prefillProject.defaultBranch);
+    if (prefillProject.defaultAgentId) setSelectedAgentId(prefillProject.defaultAgentId);
+    if (prefillProject.claudeModel) setRunModel(prefillProject.claudeModel);
+    if (prefillProject.ownerEmail) setClaudeUserEmail(prefillProject.ownerEmail);
+  }, [prefillProject]);
 
   const loadRepos = useCallback(
     async (query?: string) => {
@@ -695,12 +719,18 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
     setIsConnectingClaude(true);
     setClaudeTestResult(null);
     try {
+      const userEmailClean = claudeUserEmail.trim();
       await studioApi.connectClaudeCredential({
         token: rawToken,
         auth_mode: claudeTab,
         model: claudeSetupModel,
         organization_id: organizationId,
         verify: true,
+        ...(userEmailClean
+          ? { user_email: userEmailClean, store_in_fuzekeys: storeInFuzeKeys }
+          : !storeInFuzeKeys
+            ? { store_in_fuzekeys: false }
+            : {}),
       });
       if (claudeTab === 'oauth_token') {
         setClaudeOAuthInput('');
@@ -794,6 +824,13 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
         model: runModel,
         execution_target: executionTarget,
         ...(testCommand.trim() ? { test_command: testCommand.trim() } : {}),
+        ...(prefillProject?.id ? { project_id: prefillProject.id } : {}),
+        ...(prefillProject?.ownerEmail || claudeUserEmail.trim()
+          ? { user_email: prefillProject?.ownerEmail || claudeUserEmail.trim() }
+          : {}),
+        ...(prefillProject?.fuzekeysSecretRef
+          ? { fuzekeys_secret_ref: prefillProject.fuzekeysSecretRef }
+          : {}),
         organization_id: organizationId,
       });
       setRuns((prev) => [createdRun, ...prev.filter((r) => r.id !== createdRun.id)]);
@@ -1817,6 +1854,50 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
                     autoComplete="off"
                   />
                 </div>
+
+                <div>
+                  <label
+                    htmlFor="fa-claude-fuzekeys-email"
+                    style={{
+                      display: 'block',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: 'var(--fa-text-secondary)',
+                      marginBottom: 6,
+                    }}
+                  >
+                    FuzeKeys Identity Email
+                  </label>
+                  <input
+                    id="fa-claude-fuzekeys-email"
+                    type="email"
+                    className="fa-input"
+                    value={claudeUserEmail}
+                    onChange={(e) => setClaudeUserEmail(e.target.value)}
+                    placeholder="izzy.weinberg@gmail.com"
+                  />
+                </div>
+
+                <label
+                  htmlFor="fa-claude-store-fuzekeys"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: 'var(--fa-text-primary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    id="fa-claude-store-fuzekeys"
+                    type="checkbox"
+                    checked={storeInFuzeKeys}
+                    onChange={(e) => setStoreInFuzeKeys(e.target.checked)}
+                  />
+                  <span>Store in FuzeKeys Vault</span>
+                </label>
               </>
             ) : (
               <div>
@@ -1945,6 +2026,12 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {prefillProject && (
+              <span className="fa-chip accent fa-mono">
+                <FolderGit2 size={11} />
+                <span>Project: {prefillProject.name}</span>
+              </span>
+            )}
             <span className={`fa-chip ${githubConnected ? 'success' : 'warning'}`}>
               <GitBranch size={11} />
               <span>GitHub: {githubConnected ? 'Ready' : 'Not Connected'}</span>
