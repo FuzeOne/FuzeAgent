@@ -1,8 +1,7 @@
 """Keep React sandbox listener defaults aligned across backend and UI seeds."""
 
-from pathlib import Path
 import re
-
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
