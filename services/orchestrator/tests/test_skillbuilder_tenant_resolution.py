@@ -10,6 +10,8 @@ from services.orchestrator import skillbuilder_router as router_module
 from services.orchestrator.auth import CurrentUser
 from services.orchestrator.fuze_security import Identity
 
+_FIXTURE_CREDENTIAL = "synthetic-session-value"
+
 
 def _request(tenant: str | None = None) -> Request:
     headers = []
@@ -29,7 +31,7 @@ def _user(tenant_id: str | None = None) -> CurrentUser:
     claims = {"sub": "user-1"}
     if tenant_id is not None:
         claims["tenantId"] = tenant_id
-    return CurrentUser(claims, token="opaque-test-token")
+    return CurrentUser(claims, token=_FIXTURE_CREDENTIAL)
 
 
 def _identity(tenant_id: str | None, user_id: str = "user-1") -> Identity:
@@ -84,7 +86,7 @@ async def test_selector_is_revalidated_and_only_security_identity_is_used(monkey
         _request("untrusted-selector"), user
     )
 
-    assert calls == [("opaque-test-token", "untrusted-selector")]
+    assert calls == [(_FIXTURE_CREDENTIAL, "untrusted-selector")]
     assert resolved.tenant_id == "untrusted-selector"
 
 
@@ -95,7 +97,7 @@ async def test_single_active_workspace_fallback_requires_security_proof(monkeypa
     calls = []
 
     async def get_workspaces(token, *, raise_on_service_error=False):
-        assert token == "opaque-test-token"
+        assert token == _FIXTURE_CREDENTIAL
         return ["only-active-org"]
 
     async def get_session(token, *, tenant=None, raise_on_service_error=False):
@@ -109,7 +111,7 @@ async def test_single_active_workspace_fallback_requires_security_proof(monkeypa
 
     resolved = await router_module.get_skillbuilder_current_user(_request(), user)
 
-    assert calls == [("opaque-test-token", "only-active-org")]
+    assert calls == [(_FIXTURE_CREDENTIAL, "only-active-org")]
     assert resolved.tenant_id == "only-active-org"
 
 
@@ -250,13 +252,13 @@ async def test_security_session_forwards_tenant_selector_for_membership_proof(
     )
 
     identity = await fuze_security.get_session(
-        "opaque-test-token", tenant="untrusted-selector"
+        _FIXTURE_CREDENTIAL, tenant="untrusted-selector"
     )
 
     assert observed == {
         "path": "/api/v1/security/session",
         "tenant": "untrusted-selector",
-        "authorization": "Bearer opaque-test-token",
+        "authorization": f"Bearer {_FIXTURE_CREDENTIAL}",
     }
     assert identity is not None
     assert identity.tenantId == "verified-org"
@@ -284,6 +286,6 @@ async def test_security_workspaces_returns_only_workspace_ids(monkeypatch):
         lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
 
-    assert await fuze_security.get_session_workspaces("opaque-test-token") == [
+    assert await fuze_security.get_session_workspaces(_FIXTURE_CREDENTIAL) == [
         "org-one"
     ]

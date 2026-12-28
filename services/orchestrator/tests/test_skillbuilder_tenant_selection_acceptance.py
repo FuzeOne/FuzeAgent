@@ -26,6 +26,8 @@ import fuze_security  # noqa: E402
 import skillbuilder_router  # noqa: E402
 from skillbuilder_store import SkillBuilderStore  # noqa: E402
 
+_FIXTURE_CREDENTIAL = "synthetic-session-value"
+
 
 def _client(user: CurrentUser) -> TestClient:
     app = FastAPI()
@@ -35,7 +37,7 @@ def _client(user: CurrentUser) -> TestClient:
 
 
 def _user_without_tenant() -> CurrentUser:
-    return CurrentUser({"sub": "person-a"}, token="acceptance-bearer")
+    return CurrentUser({"sub": "person-a"}, token=_FIXTURE_CREDENTIAL)
 
 
 def _identity(tenant_id: str) -> fuze_security.Identity:
@@ -219,7 +221,7 @@ def test_existing_verified_tenant_cannot_be_overridden_by_selector(
     _enable_feature(monkeypatch)
     user = CurrentUser(
         {"sub": "person-a", "tenantId": "tenant-verified"},
-        token="acceptance-bearer",
+        token=_FIXTURE_CREDENTIAL,
     )
     security_session = AsyncMock()
     monkeypatch.setattr(skillbuilder_router, "platform_security_enabled", lambda: True)
@@ -267,7 +269,7 @@ def test_security_session_adapter_sends_tenant_as_query_selector(
     monkeypatch.setattr(fuze_security, "_request", request)
 
     identity = asyncio.run(
-        fuze_security.get_session("acceptance-bearer", tenant="tenant-a")
+        fuze_security.get_session(_FIXTURE_CREDENTIAL, tenant="tenant-a")
     )
 
     assert identity is not None
@@ -275,7 +277,7 @@ def test_security_session_adapter_sends_tenant_as_query_selector(
     request.assert_awaited_once_with(
         "GET",
         "/session",
-        token="acceptance-bearer",
+        token=_FIXTURE_CREDENTIAL,
         params={"tenant": "tenant-a"},
         raise_on_service_error=False,
     )
@@ -291,12 +293,12 @@ def test_security_workspace_adapter_uses_authenticated_workspaces_route(
     )
     monkeypatch.setattr(fuze_security, "_request", request)
 
-    workspaces = asyncio.run(fuze_security.get_session_workspaces("acceptance-bearer"))
+    workspaces = asyncio.run(fuze_security.get_session_workspaces(_FIXTURE_CREDENTIAL))
 
     assert workspaces == ["tenant-a", "tenant-b"]
     request.assert_awaited_once_with(
         "GET",
         "/session/workspaces",
-        token="acceptance-bearer",
+        token=_FIXTURE_CREDENTIAL,
         raise_on_service_error=False,
     )
