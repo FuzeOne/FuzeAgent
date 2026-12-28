@@ -29,7 +29,7 @@ orchestrator:
   runMigrations: true
   # SkillBuilder remains disabled until its schema and internal-pilot gates pass.
   skillBuilder:
-    enabled: false
+    enabled: true
     migrationJob:
       enabled: true
       mode: migrate
