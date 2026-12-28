@@ -9,6 +9,7 @@ orchestrated tasks, and chat thread messages across 6 JSONB tables:
   - studio_blueprints
   - studio_tasks
   - studio_chat_messages
+  - studio_chat_thread_clears
 
 When PostgreSQL is available, tables are auto-created on first access and
 seeded with the Studio 3.0 defaults whenever an organization has no rows yet.
@@ -25,6 +26,8 @@ import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
 
 try:
     from .database import get_db_connection
@@ -1420,7 +1423,7 @@ def reset_in_memory_store(reset_db_probe: bool = False) -> None:
 
 
 async def _ensure_studio_tables(conn: Any) -> None:
-    """Create the 6 Studio 3.0 JSONB tables if they do not exist."""
+    """Create the Studio 3.0 JSONB tables if they do not exist."""
     global _tables_ready
     if _tables_ready:
         return
@@ -1478,6 +1481,14 @@ async def _ensure_studio_tables(conn: Any) -> None:
         CREATE INDEX IF NOT EXISTS idx_studio_chat_thread_org
         ON studio_chat_messages (organization_id, thread_id, created_at)
         """)
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS studio_chat_thread_clears (
+            organization_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            cleared_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (organization_id, thread_id)
+        )
+        """)
     _tables_ready = True
 
 
@@ -1486,13 +1497,26 @@ def _mark_db_unavailable(exc: Exception) -> None:
     _db_unavailable_until = time.monotonic() + _DB_COOLDOWN_SECONDS
     _last_storage_mode = "memory"
     logger.warning(
-        "Studio store PostgreSQL unavailable (%s); using in-memory fallback",
+        "Studio store PostgreSQL unavailable (%s); reads may use memory, writes fail",
         type(exc).__name__,
     )
 
 
 def _should_try_db() -> bool:
     return time.monotonic() >= _db_unavailable_until
+
+
+def _raise_persistence_unavailable() -> None:
+    """Fail writes explicitly when PostgreSQL is unavailable.
+
+    Reads may still use the seeded memory snapshot, but accepting a write into
+    process memory would make an API success response look durable when it is
+    lost on restart.
+    """
+    raise HTTPException(
+        status_code=503,
+        detail="Persistent storage is unavailable; the write was not saved.",
+    )
 
 
 _SQL_COUNT: Dict[str, str] = {
@@ -1605,6 +1629,18 @@ async def _seed_chat_thread_if_empty(
     seed_msgs = DEFAULT_CHAT_MESSAGES.get(thread_id)
     if not seed_msgs:
         return
+    cleared = await conn.fetchval(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM studio_chat_thread_clears
+            WHERE organization_id = $1 AND thread_id = $2
+        )
+        """,
+        organization_id,
+        thread_id,
+    )
+    if cleared:
+        return
     count = await conn.fetchval(
         """
         SELECT COUNT(*) FROM studio_chat_messages
@@ -1701,9 +1737,7 @@ async def _upsert_entity(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    mem[entity][item_id] = copy.deepcopy(record)
-    return copy.deepcopy(record)
+    _raise_persistence_unavailable()
 
 
 async def _delete_entity(
@@ -1725,8 +1759,7 @@ async def _delete_entity(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    return mem[entity].pop(item_id, None) is not None
+    _raise_persistence_unavailable()
 
 
 # ---------------------------------------------------------------------------
@@ -2237,11 +2270,7 @@ async def append_chat_message(
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    if thread_id not in mem["chat"]:
-        mem["chat"][thread_id] = copy.deepcopy(DEFAULT_CHAT_MESSAGES.get(thread_id, []))
-    mem["chat"][thread_id].append(copy.deepcopy(record))
-    return copy.deepcopy(record)
+    _raise_persistence_unavailable()
 
 
 async def clear_chat_messages(
@@ -2252,21 +2281,30 @@ async def clear_chat_messages(
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
-                result = await conn.execute(
-                    """
-                    DELETE FROM studio_chat_messages
-                    WHERE organization_id = $1 AND thread_id = $2
-                    """,
-                    organization_id,
-                    thread_id,
-                )
+                async with conn.transaction():
+                    result = await conn.execute(
+                        """
+                        DELETE FROM studio_chat_messages
+                        WHERE organization_id = $1 AND thread_id = $2
+                        """,
+                        organization_id,
+                        thread_id,
+                    )
+                    if thread_id in DEFAULT_CHAT_MESSAGES:
+                        await conn.execute(
+                            """
+                            INSERT INTO studio_chat_thread_clears (organization_id, thread_id)
+                            VALUES ($1, $2)
+                            ON CONFLICT (organization_id, thread_id)
+                            DO UPDATE SET cleared_at = NOW()
+                            """,
+                            organization_id,
+                            thread_id,
+                        )
                 _last_storage_mode = "postgresql"
                 parts = result.split()
                 return int(parts[-1]) if parts and parts[-1].isdigit() else 0
         except Exception as exc:
             _mark_db_unavailable(exc)
 
-    mem = _ensure_mem_org(organization_id)
-    removed = len(mem["chat"].get(thread_id, []))
-    mem["chat"][thread_id] = []
-    return removed
+    _raise_persistence_unavailable()
