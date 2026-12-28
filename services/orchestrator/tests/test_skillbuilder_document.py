@@ -49,3 +49,21 @@ def test_rejects_invalid_typed_fields(field):
 def test_rejects_malformed_frontmatter():
     with pytest.raises(InvalidSkillDocument):
         parse_document("---\nname: [broken\n---\nbody")
+
+
+def test_safe_load_keeps_yaml_dates_as_json_safe_iso_strings():
+    source = "---\nname: Example\ncreated: 2026-01-02\ncustom_fields:\n"
+    source += "  - id: release_date\n    name: Release date\n    type: date\n"
+    source += "    value: 2026-01-03\n---\nBody\n"
+
+    metadata, _ = parse_document(source)
+
+    assert metadata["created"] == "2026-01-02"
+    assert metadata["custom_fields"][0]["value"] == "2026-01-03"
+
+
+def test_rejects_python_object_tags_in_frontmatter():
+    source = "---\nname: Example\npayload: !!python/object/apply:os.system ['true']\n---\nBody\n"
+
+    with pytest.raises(InvalidSkillDocument, match="invalid YAML"):
+        parse_document(source)

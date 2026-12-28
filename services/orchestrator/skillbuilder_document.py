@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -22,20 +22,6 @@ _GUIDED_KEYS = (
 )
 
 
-class _SkillFrontmatterLoader(yaml.SafeLoader):
-    """Keep ISO date scalars as strings for JSON-safe guided field values."""
-
-
-_SkillFrontmatterLoader.yaml_implicit_resolvers = {
-    key: [
-        resolver
-        for resolver in resolvers
-        if resolver[0] != "tag:yaml.org,2002:timestamp"
-    ]
-    for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
-}
-
-
 class InvalidSkillDocument(ValueError):
     """The submitted canonical Markdown document cannot be safely interpreted."""
 
@@ -47,7 +33,7 @@ def parse_document(document: str) -> tuple[dict[str, Any], str]:
     if not match:
         raise InvalidSkillDocument("document must start with YAML frontmatter")
     try:
-        metadata = yaml.load(match.group(1), Loader=_SkillFrontmatterLoader)
+        metadata = _normalize_yaml_dates(yaml.safe_load(match.group(1)))
     except yaml.YAMLError as exc:
         raise InvalidSkillDocument("frontmatter contains invalid YAML") from exc
     if not isinstance(metadata, dict):
@@ -77,6 +63,20 @@ def parse_document(document: str) -> tuple[dict[str, Any], str]:
     if isinstance(metadata.get("custom_fields"), list):
         validate_custom_fields(metadata["custom_fields"])
     return metadata, body
+
+
+def _normalize_yaml_dates(value: Any) -> Any:
+    """Keep safe-loaded YAML timestamps JSON-safe and stable as ISO strings."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {
+            _normalize_yaml_dates(key): _normalize_yaml_dates(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_normalize_yaml_dates(item) for item in value]
+    return value
 
 
 def validate_custom_fields(fields: list[Any]) -> None:
