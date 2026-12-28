@@ -84,16 +84,14 @@ jobs:
             echo "::endgroup::"
             echo "::group::template + kubeconform $chart (base values)"
             helm template "$name" "$chart" \
-              | kubeconform -strict -summary -kubernetes-version 1.29.0 -ignore-missing-schemas \
-                -schema-location default
+              | kubeconform -strict -summary -kubernetes-version 1.29.0 -ignore-missing-schemas
             echo "::endgroup::"
             for overlay in "$chart"/values-*.yaml; do
               [ -e "$overlay" ] || continue
               echo "::group::overlay $(basename "$overlay")"
               helm lint "$chart" -f "$overlay"
               helm template "$name" "$chart" -f "$overlay" \
-                | kubeconform -strict -summary -kubernetes-version 1.29.0 -ignore-missing-schemas \
-                  -schema-location default
+                | kubeconform -strict -summary -kubernetes-version 1.29.0 -ignore-missing-schemas
               echo "::endgroup::"
             done
           done
