@@ -168,6 +168,24 @@ export function authHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
+/**
+ * Host-provided tenant selector for tenant-scoped product requests.
+ *
+ * This value is only a selector. The API must validate it against the current
+ * bearer session and use the tenant returned by FuzeFront Security. Do not
+ * fall back to user claims, local storage, or the legacy bridge here.
+ */
+export function hostedTenantSelector(): string | null {
+  try {
+    const tenantId = runtimeContext()?.session?.tenantId
+    return typeof tenantId === 'string' && tenantId.trim().length > 0
+      ? tenantId.trim()
+      : null
+  } catch {
+    return null
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Transport
 // ---------------------------------------------------------------------------

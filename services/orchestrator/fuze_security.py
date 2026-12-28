@@ -52,6 +52,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
+
+class SecurityServiceUnavailable(RuntimeError):
+    """The Security API could not complete a tenant-resolution request."""
+
+
 try:  # httpx is a declared dependency (requirements.txt)
     import httpx
 except Exception:  # pragma: no cover - import guard for partial envs
@@ -185,6 +190,7 @@ async def _request(
     token: Optional[str] = None,
     json_body: Optional[Dict[str, Any]] = None,
     params: Optional[Dict[str, str]] = None,
+    raise_on_service_error: bool = False,
 ) -> Optional[Any]:
     """Issue one call. Returns the decoded body, or ``None`` on ANY failure.
 
@@ -201,7 +207,11 @@ async def _request(
                 method, url, headers=_headers(token), json=json_body, params=params
             )
     except Exception as exc:  # transport/timeout/DNS — fail closed
-        logger.warning("Security service %s %s failed: %s", method, path, exc)
+        logger.warning(
+            "Security service %s %s failed (%s)", method, path, type(exc).__name__
+        )
+        if raise_on_service_error:
+            raise SecurityServiceUnavailable from exc
         return None
 
     if response.status_code == 401:
@@ -211,6 +221,12 @@ async def _request(
         logger.warning(
             "Security service %s %s returned %s", method, path, response.status_code
         )
+        if raise_on_service_error and (
+            response.status_code == 404 or response.status_code >= 500
+        ):
+            raise SecurityServiceUnavailable(
+                f"Security service {method} {path} returned {response.status_code}"
+            )
         return None
     if response.status_code == 204 or not response.content:
         return {}
@@ -218,8 +234,13 @@ async def _request(
         return response.json()
     except Exception as exc:  # malformed body — fail closed
         logger.warning(
-            "Security service %s %s returned non-JSON: %s", method, path, exc
+            "Security service %s %s returned non-JSON (%s)",
+            method,
+            path,
+            type(exc).__name__,
         )
+        if raise_on_service_error:
+            raise SecurityServiceUnavailable from exc
         return None
 
 
@@ -228,7 +249,12 @@ async def _request(
 # ---------------------------------------------------------------------------
 
 
-async def get_session(token: str) -> Optional[Identity]:
+async def get_session(
+    token: str,
+    *,
+    tenant: Optional[str] = None,
+    raise_on_service_error: bool = False,
+) -> Optional[Identity]:
     """Resolve the presented bearer token to a normalized ``Identity``.
 
     ``GET /v1/security/session``. Returns ``None`` when the token is not valid, or when
@@ -238,7 +264,13 @@ async def get_session(token: str) -> Optional[Identity]:
     """
     if not token:
         return None
-    body = await _request("GET", "/session", token=token)
+    body = await _request(
+        "GET",
+        "/session",
+        token=token,
+        params={"tenant": tenant} if tenant else None,
+        raise_on_service_error=raise_on_service_error,
+    )
     if not isinstance(body, dict):
         return None
     identity = body.get("identity")
@@ -248,6 +280,38 @@ async def get_session(token: str) -> Optional[Identity]:
     if not resolved.userId:
         return None
     return resolved
+
+
+async def get_session_workspaces(
+    token: str, *, raise_on_service_error: bool = False
+) -> Optional[List[str]]:
+    """Return active workspace IDs from Security, or ``None`` on any failure.
+
+    The returned IDs are selectors only. Callers must resolve a selected ID via
+    :func:`get_session` with ``tenant=`` so Security proves active membership.
+    """
+    if not token:
+        return None
+    body = await _request(
+        "GET",
+        "/session/workspaces",
+        token=token,
+        raise_on_service_error=raise_on_service_error,
+    )
+    if not isinstance(body, dict):
+        return None
+    workspaces = body.get("workspaces")
+    if not isinstance(workspaces, list):
+        return None
+    ids: List[str] = []
+    for workspace in workspaces:
+        if not isinstance(workspace, dict):
+            return None
+        workspace_id = workspace.get("id")
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            return None
+        ids.append(workspace_id.strip())
+    return ids
 
 
 async def revoke_session(token: str) -> bool:
