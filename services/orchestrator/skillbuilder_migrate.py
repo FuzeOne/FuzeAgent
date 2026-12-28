@@ -57,16 +57,14 @@ class SkillBuilderMigrationRunner:
         self.migrations = migrations
 
     async def ensure_tracking_table(self) -> None:
-        await self.connection.execute(
-            """
+        await self.connection.execute("""
             CREATE TABLE IF NOT EXISTS skillbuilder_schema_migrations (
                 version TEXT PRIMARY KEY,
                 filename TEXT NOT NULL,
                 checksum CHAR(64) NOT NULL,
                 applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
-            """
-        )
+            """)
 
     async def applied(self) -> dict[str, tuple[str, str]]:
         rows = await self.connection.fetch(

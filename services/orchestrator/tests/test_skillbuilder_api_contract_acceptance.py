@@ -21,7 +21,6 @@ from skillbuilder_permissions import SkillAccess  # noqa: E402
 from skillbuilder_store import SkillBuilderStore  # noqa: E402
 import skillbuilder_store  # noqa: E402
 
-
 FLAG_ENV = "FEATURE_FLAG_FUZEAGENT_SKILL_BUILDER_ENABLED"
 
 
@@ -44,7 +43,10 @@ def test_feature_flag_defaults_off_and_returns_contract_503(monkeypatch):
     assert response.status_code == 503
     assert response.json() == {"error": "feature_disabled"}
     assert status.status_code == 200
-    assert status.json() == {"enabled": False, "flag": "fuzeagent.skill-builder.enabled"}
+    assert status.json() == {
+        "enabled": False,
+        "flag": "fuzeagent.skill-builder.enabled",
+    }
 
 
 def test_feature_flag_env_enables_seeded_typed_field_catalog(monkeypatch):
@@ -72,7 +74,9 @@ def test_feature_flag_env_enables_seeded_typed_field_catalog(monkeypatch):
     assert all({"id", "label"} <= option.keys() for option in choice["options"])
 
 
-def test_create_binds_person_owner_to_authenticated_identity_and_copies_catalog_field(monkeypatch):
+def test_create_binds_person_owner_to_authenticated_identity_and_copies_catalog_field(
+    monkeypatch,
+):
     monkeypatch.setenv(FLAG_ENV, "true")
     set_provider(None)
     user = CurrentUser({"sub": "person-a", "tenantId": "tenant-a"})
@@ -117,7 +121,10 @@ def test_create_rejects_client_selected_person_owner_and_invalid_link(monkeypatc
 
     spoofed = client.post(
         "/api/skillbuilder/skills",
-        json={"document": "---\nname: Valid\n---\n", "owner": {"type": "person", "id": "person-b"}},
+        json={
+            "document": "---\nname: Valid\n---\n",
+            "owner": {"type": "person", "id": "person-b"},
+        },
     )
     invalid_link = client.post(
         "/api/skillbuilder/skills",
@@ -151,7 +158,9 @@ def test_create_returns_503_when_persistent_storage_is_unavailable(monkeypatch):
     assert response.json()["detail"] == "SkillBuilder storage unavailable"
 
 
-@pytest.mark.parametrize(("payload", "selected_version"), [(None, 2), ({"version": 1}, 1)])
+@pytest.mark.parametrize(
+    ("payload", "selected_version"), [(None, 2), ({"version": 1}, 1)]
+)
 def test_copy_creates_independent_draft_from_requested_or_latest_snapshot(
     monkeypatch, payload, selected_version
 ):
@@ -159,7 +168,9 @@ def test_copy_creates_independent_draft_from_requested_or_latest_snapshot(
     set_provider(None)
     user = CurrentUser({"sub": "person-a", "tenantId": "tenant-a"})
     source_id = UUID("22222222-2222-4222-8222-222222222222")
-    source_document = f"---\nname: Source v{selected_version}\n---\nSnapshot {selected_version}\n"
+    source_document = (
+        f"---\nname: Source v{selected_version}\n---\nSnapshot {selected_version}\n"
+    )
     monkeypatch.setattr(
         skillbuilder_router,
         "_require_permission",
@@ -173,7 +184,9 @@ def test_copy_creates_independent_draft_from_requested_or_latest_snapshot(
     monkeypatch.setattr(
         SkillBuilderStore,
         "get_version",
-        AsyncMock(return_value={"version": selected_version, "document": source_document}),
+        AsyncMock(
+            return_value={"version": selected_version, "document": source_document}
+        ),
     )
     copied = {
         "id": "33333333-3333-4333-8333-333333333333",
@@ -202,7 +215,10 @@ def test_copy_creates_independent_draft_from_requested_or_latest_snapshot(
     assert response.json()["state"] == "draft"
     assert response.json()["latest_version"] is None
     assert response.json()["owner"] == {"type": "person", "id": "person-a"}
-    assert response.json()["source"] == {"skill_id": str(source_id), "version": selected_version}
+    assert response.json()["source"] == {
+        "skill_id": str(source_id),
+        "version": selected_version,
+    }
     create.assert_awaited_once_with(
         tenant_id="tenant-a",
         owner_type="person",

@@ -176,9 +176,11 @@ class SkillBuilderStore:
                 items = [
                     {
                         **_skill(r),
-                        "latest_version": int(r["latest_version"])
-                        if r["latest_version"] is not None
-                        else None,
+                        "latest_version": (
+                            int(r["latest_version"])
+                            if r["latest_version"] is not None
+                            else None
+                        ),
                     }
                     for r in rows[:limit]
                 ]
@@ -398,9 +400,9 @@ class SkillBuilderStore:
                     note,
                     version,
                 )
-            return _skill(updated), int(
-                new_version
-            ) if new_version is not None else None
+            return _skill(updated), (
+                int(new_version) if new_version is not None else None
+            )
         except (RevisionConflict, InvalidLifecycle, HTTPException):
             raise
         except Exception as exc:

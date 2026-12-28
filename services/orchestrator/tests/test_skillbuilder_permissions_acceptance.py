@@ -69,7 +69,9 @@ def test_explicit_owner_manager_can_manage_organization_skill():
         ("edit", True, True, False, True, True),
     ],
 )
-def test_share_permission_matrix(permission, can_publish, can_copy, can_use, can_edit, can_draft):
+def test_share_permission_matrix(
+    permission, can_publish, can_copy, can_use, can_edit, can_draft
+):
     access = resolve_skill_access(
         _user("recipient"),
         owner_type="person",

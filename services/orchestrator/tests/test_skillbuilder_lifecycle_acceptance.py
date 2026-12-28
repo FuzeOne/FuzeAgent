@@ -101,13 +101,17 @@ class PersistentConnection:
                 return None
             return dict(row)
 
-        if query.startswith("SELECT id, owner_type, owner_id, state FROM skillbuilder_skills"):
+        if query.startswith(
+            "SELECT id, owner_type, owner_id, state FROM skillbuilder_skills"
+        ):
             row = self.database.skills.get(UUID(args[0]))
             if not row or row["state"] == "deleted":
                 return None
             return {key: row[key] for key in ("id", "owner_type", "owner_id", "state")}
 
-        if query.startswith("SELECT version, document, note, published_by, restored_from, created_at"):
+        if query.startswith(
+            "SELECT version, document, note, published_by, restored_from, created_at"
+        ):
             skill_id, version = args
             item = self.database.versions.get(skill_id, {}).get(version)
             return dict(item) if item else None
@@ -154,10 +158,17 @@ class PersistentConnection:
 
     async def fetch(self, sql: str, *args: Any):
         query = " ".join(sql.split())
-        if query.startswith("SELECT version, document, note, published_by, restored_from, created_at"):
+        if query.startswith(
+            "SELECT version, document, note, published_by, restored_from, created_at"
+        ):
             skill_id = args[0]
-            return [dict(value) for _, value in sorted(self.database.versions.get(skill_id, {}).items())]
-        if query.startswith("SELECT event_type, actor_id, note, source_version, created_at"):
+            return [
+                dict(value)
+                for _, value in sorted(self.database.versions.get(skill_id, {}).items())
+            ]
+        if query.startswith(
+            "SELECT event_type, actor_id, note, source_version, created_at"
+        ):
             return [dict(event) for event in self.database.events.get(args[0], [])]
         if query.startswith("SELECT permission, can_publish FROM skill_shares"):
             return []
@@ -264,7 +275,10 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
         json={"document": first_document, "expected_revision": 1},
     )
     assert stale.status_code == 409
-    assert stale.json()["detail"] == {"error": "revision_conflict", "current_revision": 2}
+    assert stale.json()["detail"] == {
+        "error": "revision_conflict",
+        "current_revision": 2,
+    }
     assert stale.headers["etag"] == '"2"'
 
     published_v1 = client.post(
@@ -281,7 +295,10 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
     )
     published_v2 = client.post(
         f"/api/skillbuilder/skills/{skill_id}/publish",
-        json={"expected_revision": saved_again.json()["revision"], "note": "Second publication"},
+        json={
+            "expected_revision": saved_again.json()["revision"],
+            "note": "Second publication",
+        },
     )
     assert published_v2.json()["latest_version"] == 2
 
@@ -291,13 +308,23 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
 
     missing_note = client.post(
         f"/api/skillbuilder/skills/{skill_id}/restore",
-        json={"version": 1, "note": "", "mode": "draft", "expected_revision": published_v2.json()["revision"]},
+        json={
+            "version": 1,
+            "note": "",
+            "mode": "draft",
+            "expected_revision": published_v2.json()["revision"],
+        },
     )
     assert missing_note.status_code == 422
 
     restored_draft = client.post(
         f"/api/skillbuilder/skills/{skill_id}/restore",
-        json={"version": 1, "note": "Bring back the first version", "mode": "draft", "expected_revision": published_v2.json()["revision"]},
+        json={
+            "version": 1,
+            "note": "Bring back the first version",
+            "mode": "draft",
+            "expected_revision": published_v2.json()["revision"],
+        },
     )
     assert restored_draft.status_code == 200
     assert restored_draft.json()["state"] == "draft"
@@ -313,7 +340,12 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
 
     restored_published = client.post(
         f"/api/skillbuilder/skills/{skill_id}/restore",
-        json={"version": 2, "note": "Restore and publish v2", "mode": "publish", "expected_revision": restored_draft.json()["revision"]},
+        json={
+            "version": 2,
+            "note": "Restore and publish v2",
+            "mode": "publish",
+            "expected_revision": restored_draft.json()["revision"],
+        },
     )
     assert restored_published.status_code == 200
     assert restored_published.json()["state"] == "published"
@@ -322,7 +354,9 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
     assert database.versions[UUID(skill_id)][3]["restored_from"] == 2
     publish_restore_event = next(
         event
-        for event in client.get(f"/api/skillbuilder/skills/{skill_id}/events").json()["items"]
+        for event in client.get(f"/api/skillbuilder/skills/{skill_id}/events").json()[
+            "items"
+        ]
         if event["event_type"] == "restored_and_published"
     )
     assert publish_restore_event["note"] == "Restore and publish v2"
@@ -344,10 +378,13 @@ def test_durable_reload_revision_versions_restore_archive_and_delete(lifecycle_c
     )
     assert deleted.status_code == 204, deleted.text
     assert client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
-    assert client.post(
-        f"/api/skillbuilder/skills/{skill_id}/unarchive",
-        json={"expected_revision": unarchived.json()["revision"]},
-    ).status_code == 404
+    assert (
+        client.post(
+            f"/api/skillbuilder/skills/{skill_id}/unarchive",
+            json={"expected_revision": unarchived.json()["revision"]},
+        ).status_code
+        == 404
+    )
 
 
 @pytest.mark.database
@@ -455,7 +492,9 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
         "011": migration_dir / "011_skillbuilder_authorization.sql",
     }
     if any(not migration.is_file() for migration in required_migrations.values()):
-        pytest.fail("SkillBuilder schema or authorization migrations are missing from the integrated worktree")
+        pytest.fail(
+            "SkillBuilder schema or authorization migrations are missing from the integrated worktree"
+        )
 
     async def install_schema():
         conn = await asyncpg.connect(database_url, timeout=1.0)
@@ -467,7 +506,9 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
             current, pending = await runner.status()
             applied = {migration.version for migration in current}
             if not {"010", "011"}.issubset(applied) or pending:
-                raise AssertionError(f"migration status mismatch: applied={sorted(applied)}, pending={[m.version for m in pending]}")
+                raise AssertionError(
+                    f"migration status mismatch: applied={sorted(applied)}, pending={[m.version for m in pending]}"
+                )
         finally:
             await conn.close()
 
@@ -483,12 +524,16 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
 
     monkeypatch.setattr(skillbuilder_store, "get_db_connection", postgres_connection)
     monkeypatch.setattr(skillbuilder_router, "get_db_connection", postgres_connection)
-    monkeypatch.setattr(skillbuilder_permissions, "get_db_connection", postgres_connection)
+    monkeypatch.setattr(
+        skillbuilder_permissions, "get_db_connection", postgres_connection
+    )
     monkeypatch.setenv("FEATURE_FLAG_FUZEAGENT_SKILL_BUILDER_ENABLED", "true")
     set_provider(None)
     suffix = uuid4().hex
     user = CurrentUser({"sub": f"owner-{suffix}", "tenantId": f"tenant-owner-{suffix}"})
-    recipient = CurrentUser({"sub": f"recipient-{suffix}", "tenantId": f"tenant-recipient-{suffix}"})
+    recipient = CurrentUser(
+        {"sub": f"recipient-{suffix}", "tenantId": f"tenant-recipient-{suffix}"}
+    )
 
     async def add_share(skill_id: str, target: CurrentUser, permission: str) -> None:
         conn = await asyncpg.connect(database_url, timeout=1.0)
@@ -497,7 +542,11 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
                 """INSERT INTO skill_shares
                    (id,skill_id,target_type,target_id,permission,can_publish,granted_by)
                    VALUES ($1,$2,'person',$3,$4,FALSE,$5)""",
-                uuid4(), UUID(skill_id), target.id, permission, user.id,
+                uuid4(),
+                UUID(skill_id),
+                target.id,
+                permission,
+                user.id,
             )
         finally:
             await conn.close()
@@ -509,7 +558,8 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
                 """UPDATE skill_shares SET revoked_at=now(),updated_at=now()
                    WHERE skill_id=$1 AND target_type='person' AND target_id=$2
                      AND revoked_at IS NULL""",
-                UUID(skill_id), target.id,
+                UUID(skill_id),
+                target.id,
             )
         finally:
             await conn.close()
@@ -541,7 +591,9 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     # Exercise explicit cross-tenant owner management. The schema migrations
     # under test intentionally do not own the organizations table, so create a
     # minimal disposable fixture only when testing against the isolated DB.
-    manager = CurrentUser({"sub": f"manager-{suffix}", "tenantId": f"tenant-manager-{suffix}"})
+    manager = CurrentUser(
+        {"sub": f"manager-{suffix}", "tenantId": f"tenant-manager-{suffix}"}
+    )
     org_member_without_grant = CurrentUser(
         {
             "sub": f"member-{suffix}",
@@ -558,13 +610,16 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
                 "CREATE TABLE IF NOT EXISTS organizations (id UUID PRIMARY KEY, name TEXT NOT NULL DEFAULT 'acceptance')"
             )
             await conn.execute(
-                "INSERT INTO organizations (id, name) VALUES ($1, $2)", org_id, f"org-{suffix}"
+                "INSERT INTO organizations (id, name) VALUES ($1, $2)",
+                org_id,
+                f"org-{suffix}",
             )
             await conn.execute(
                 """INSERT INTO skill_owner_managers
                    (owner_type, owner_id, manager_user_id, granted_by)
                    VALUES ('organization', $1, $2, $2)""",
-                str(org_id), manager.id,
+                str(org_id),
+                manager.id,
             )
         finally:
             await conn.close()
@@ -574,7 +629,10 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     org_member_client = make_client(org_member_without_grant)
     manager_created = manager_client.post(
         "/api/skillbuilder/skills",
-        json={"document": first_document, "owner": {"type": "organization", "id": str(org_id)}},
+        json={
+            "document": first_document,
+            "owner": {"type": "organization", "id": str(org_id)},
+        },
     )
     assert manager_created.status_code == 201, manager_created.text
     manager_skill_id = manager_created.json()["id"]
@@ -589,19 +647,36 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     assert manager_edit.status_code == 200, manager_edit.text
     spoofed_create = org_member_client.post(
         "/api/skillbuilder/skills",
-        json={"document": first_document, "owner": {"type": "organization", "id": str(org_id)}},
+        json={
+            "document": first_document,
+            "owner": {"type": "organization", "id": str(org_id)},
+        },
     )
     assert spoofed_create.status_code == 403
-    assert org_member_client.get(f"/api/skillbuilder/skills/{manager_skill_id}").status_code == 404
+    assert (
+        org_member_client.get(
+            f"/api/skillbuilder/skills/{manager_skill_id}"
+        ).status_code
+        == 404
+    )
 
     # Bootstrap an agent manager through platform authorization using the
     # trusted owner tenant resolved from agent -> team -> organization.
     agent_org_id = uuid4()
     team_id = uuid4()
     agent_id = uuid4()
-    agent_manager = CurrentUser({"sub": f"agent-manager-{suffix}", "tenantId": f"tenant-agent-manager-{suffix}"})
-    authorized_bootstrapper = CurrentUser({"sub": f"agent-admin-{suffix}", "tenantId": f"tenant-admin-{suffix}"})
-    wrong_tenant_bootstrapper = CurrentUser({"sub": f"wrong-agent-admin-{suffix}", "tenantId": f"wrong-owner-tenant-{suffix}"})
+    agent_manager = CurrentUser(
+        {"sub": f"agent-manager-{suffix}", "tenantId": f"tenant-agent-manager-{suffix}"}
+    )
+    authorized_bootstrapper = CurrentUser(
+        {"sub": f"agent-admin-{suffix}", "tenantId": f"tenant-admin-{suffix}"}
+    )
+    wrong_tenant_bootstrapper = CurrentUser(
+        {
+            "sub": f"wrong-agent-admin-{suffix}",
+            "tenantId": f"wrong-owner-tenant-{suffix}",
+        }
+    )
 
     async def setup_agent_owner():
         conn = await asyncpg.connect(database_url, timeout=1.0)
@@ -613,14 +688,21 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
                 "CREATE TABLE IF NOT EXISTS agents (id UUID PRIMARY KEY, team_id UUID NOT NULL REFERENCES teams(id), name TEXT NOT NULL DEFAULT 'acceptance', role TEXT NOT NULL DEFAULT 'acceptance', type TEXT NOT NULL DEFAULT 'acceptance')"
             )
             await conn.execute(
-                "INSERT INTO organizations (id, name) VALUES ($1, $2)", agent_org_id, f"agent-org-{suffix}"
+                "INSERT INTO organizations (id, name) VALUES ($1, $2)",
+                agent_org_id,
+                f"agent-org-{suffix}",
             )
             await conn.execute(
-                "INSERT INTO teams (id, organization_id, name) VALUES ($1, $2, $3)", team_id, agent_org_id, f"team-{suffix}"
+                "INSERT INTO teams (id, organization_id, name) VALUES ($1, $2, $3)",
+                team_id,
+                agent_org_id,
+                f"team-{suffix}",
             )
             await conn.execute(
                 "INSERT INTO agents (id, team_id, name, role, type) VALUES ($1, $2, $3, 'acceptance', 'acceptance')",
-                agent_id, team_id, f"agent-{suffix}",
+                agent_id,
+                team_id,
+                f"agent-{suffix}",
             )
         finally:
             await conn.close()
@@ -637,7 +719,9 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
             return tenant == caller.tenant_id
         return False
 
-    monkeypatch.setattr(skillbuilder_permissions, "platform_security_enabled", lambda: True)
+    monkeypatch.setattr(
+        skillbuilder_permissions, "platform_security_enabled", lambda: True
+    )
     monkeypatch.setattr(skillbuilder_permissions, "authorize", platform_authorize)
     bootstrap_client = make_client(authorized_bootstrapper)
     manager_grant = bootstrap_client.post(
@@ -651,25 +735,37 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
         json={"user_id": f"unauthorized-{suffix}"},
     )
     assert denied_manager_grant.status_code == 403
-    assert [call[3] for call in authorize_calls] == [str(agent_org_id), str(agent_org_id)]
+    assert [call[3] for call in authorize_calls] == [
+        str(agent_org_id),
+        str(agent_org_id),
+    ]
 
     agent_manager_client = make_client(agent_manager)
     agent_created = agent_manager_client.post(
         "/api/skillbuilder/skills",
-        json={"document": first_document, "owner": {"type": "agent", "id": str(agent_id)}},
+        json={
+            "document": first_document,
+            "owner": {"type": "agent", "id": str(agent_id)},
+        },
     )
     assert agent_created.status_code == 201, agent_created.text
     agent_skill_id = agent_created.json()["id"]
     assert agent_created.json()["tenant_id"] == str(agent_org_id)
-    agent_manager_list = agent_manager_client.get("/api/skillbuilder/skills?scope=owned")
+    agent_manager_list = agent_manager_client.get(
+        "/api/skillbuilder/skills?scope=owned"
+    )
     assert agent_manager_list.status_code == 200, agent_manager_list.text
-    assert any(item["id"] == agent_skill_id for item in agent_manager_list.json()["items"])
+    assert any(
+        item["id"] == agent_skill_id for item in agent_manager_list.json()["items"]
+    )
     agent_manager_edit = agent_manager_client.put(
         f"/api/skillbuilder/skills/{agent_skill_id}/draft",
         json={"document": second_document, "expected_revision": 1},
     )
     assert agent_manager_edit.status_code == 200, agent_manager_edit.text
-    created = owner_client.post("/api/skillbuilder/skills", json={"document": first_document})
+    created = owner_client.post(
+        "/api/skillbuilder/skills", json={"document": first_document}
+    )
     assert created.status_code == 201, created.text
     skill_id = created.json()["id"]
     assert asyncio.run(active_share_count(skill_id)) == 0
@@ -681,17 +777,28 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     assert reloaded.json()["owner"] == {"type": "person", "id": user.id}
 
     asyncio.run(add_share(skill_id, recipient, "use"))
-    assert recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
-    assert recipient_client.post(f"/api/skillbuilder/skills/{skill_id}/copy").status_code == 404
+    assert (
+        recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    )
+    assert (
+        recipient_client.post(f"/api/skillbuilder/skills/{skill_id}/copy").status_code
+        == 404
+    )
 
     saved = owner_client.put(
         f"/api/skillbuilder/skills/{skill_id}/draft",
-        json={"document": second_document, "expected_revision": created.json()["revision"]},
+        json={
+            "document": second_document,
+            "expected_revision": created.json()["revision"],
+        },
     )
     assert saved.status_code == 200, saved.text
     stale = owner_client.put(
         f"/api/skillbuilder/skills/{skill_id}/draft",
-        json={"document": first_document, "expected_revision": created.json()["revision"]},
+        json={
+            "document": first_document,
+            "expected_revision": created.json()["revision"],
+        },
     )
     assert stale.status_code == 409
     assert stale.json()["detail"]["current_revision"] == saved.json()["revision"]
@@ -699,7 +806,10 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
 
     published_v1 = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/publish",
-        json={"expected_revision": saved.json()["revision"], "note": "Publish first snapshot"},
+        json={
+            "expected_revision": saved.json()["revision"],
+            "note": "Publish first snapshot",
+        },
     )
     assert published_v1.status_code == 200, published_v1.text
     assert published_v1.json()["latest_version"] == 1
@@ -709,24 +819,43 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     assert recipient_v1.json()["document"] == second_document
     assert recipient_v1.json()["can_use"] is True
     assert recipient_v1.json()["can_copy"] is False
-    assert recipient_client.post(f"/api/skillbuilder/skills/{skill_id}/copy").status_code == 404
+    assert (
+        recipient_client.post(f"/api/skillbuilder/skills/{skill_id}/copy").status_code
+        == 404
+    )
 
     saved_again = owner_client.put(
         f"/api/skillbuilder/skills/{skill_id}/draft",
-        json={"document": third_document, "expected_revision": published_v1.json()["revision"]},
+        json={
+            "document": third_document,
+            "expected_revision": published_v1.json()["revision"],
+        },
     )
     assert saved_again.status_code == 200, saved_again.text
-    assert recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").json()["document"] == second_document
+    assert (
+        recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").json()["document"]
+        == second_document
+    )
     published_v2 = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/publish",
-        json={"expected_revision": saved_again.json()["revision"], "note": "Publish second snapshot"},
+        json={
+            "expected_revision": saved_again.json()["revision"],
+            "note": "Publish second snapshot",
+        },
     )
     assert published_v2.status_code == 200, published_v2.text
     assert published_v2.json()["latest_version"] == 2
-    assert owner_client.get(f"/api/skillbuilder/skills/{skill_id}/versions/1").json()["document"] == second_document
+    assert (
+        owner_client.get(f"/api/skillbuilder/skills/{skill_id}/versions/1").json()[
+            "document"
+        ]
+        == second_document
+    )
 
     asyncio.run(revoke_active_shares(skill_id, recipient))
-    assert recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    assert (
+        recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    )
     asyncio.run(add_share(skill_id, recipient, "view"))
     recipient_view = recipient_client.get(f"/api/skillbuilder/skills/{skill_id}")
     assert recipient_view.status_code == 200, recipient_view.text
@@ -736,22 +865,37 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
         copy_response = (
             recipient_client.post(f"/api/skillbuilder/skills/{skill_id}/copy")
             if request_body is None
-            else recipient_client.post(f"/api/skillbuilder/skills/{skill_id}/copy", json=request_body)
+            else recipient_client.post(
+                f"/api/skillbuilder/skills/{skill_id}/copy", json=request_body
+            )
         )
         assert copy_response.status_code == 201, copy_response.text
         assert copy_response.json()["state"] == "draft"
         assert copy_response.json()["latest_version"] is None
         assert copy_response.json()["owner"] == {"type": "person", "id": recipient.id}
-        assert copy_response.json()["source"] == {"skill_id": skill_id, "version": selected_version}
+        assert copy_response.json()["source"] == {
+            "skill_id": skill_id,
+            "version": selected_version,
+        }
 
     missing_note = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/restore",
-        json={"version": 1, "note": "", "mode": "draft", "expected_revision": published_v2.json()["revision"]},
+        json={
+            "version": 1,
+            "note": "",
+            "mode": "draft",
+            "expected_revision": published_v2.json()["revision"],
+        },
     )
     assert missing_note.status_code == 422
     restored_draft = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/restore",
-        json={"version": 1, "note": "Restore first snapshot", "mode": "draft", "expected_revision": published_v2.json()["revision"]},
+        json={
+            "version": 1,
+            "note": "Restore first snapshot",
+            "mode": "draft",
+            "expected_revision": published_v2.json()["revision"],
+        },
     )
     assert restored_draft.status_code == 200, restored_draft.text
     draft_events = owner_client.get(f"/api/skillbuilder/skills/{skill_id}/events")
@@ -763,24 +907,38 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     )
     restored_published = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/restore",
-        json={"version": 2, "note": "Restore and publish second snapshot", "mode": "publish", "expected_revision": restored_draft.json()["revision"]},
+        json={
+            "version": 2,
+            "note": "Restore and publish second snapshot",
+            "mode": "publish",
+            "expected_revision": restored_draft.json()["revision"],
+        },
     )
     assert restored_published.status_code == 200, restored_published.text
     assert restored_published.json()["latest_version"] == 3
-    assert owner_client.get(f"/api/skillbuilder/skills/{skill_id}/versions/3").json()["restored_from"] == 2
+    assert (
+        owner_client.get(f"/api/skillbuilder/skills/{skill_id}/versions/3").json()[
+            "restored_from"
+        ]
+        == 2
+    )
 
     archived = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/archive",
         json={"expected_revision": restored_published.json()["revision"]},
     )
     assert archived.status_code == 200, archived.text
-    assert recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    assert (
+        recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    )
     unarchived = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/unarchive",
         json={"expected_revision": archived.json()["revision"]},
     )
     assert unarchived.status_code == 200, unarchived.text
-    assert recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 200
+    assert (
+        recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 200
+    )
 
     deleted = owner_client.post(
         f"/api/skillbuilder/skills/{skill_id}/delete",
@@ -789,4 +947,6 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     assert deleted.status_code == 204, deleted.text
     assert asyncio.run(active_share_count(skill_id)) == 0
     assert owner_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
-    assert recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    assert (
+        recipient_client.get(f"/api/skillbuilder/skills/{skill_id}").status_code == 404
+    )

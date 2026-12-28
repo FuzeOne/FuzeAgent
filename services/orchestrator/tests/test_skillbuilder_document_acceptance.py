@@ -100,7 +100,12 @@ body
             "options": [{"id": "option-a", "label": "Option A"}],
             "value": ["option-a"],
         },
-        {"id": "link", "name": "Link", "type": "link", "value": "https://example.test/path"},
+        {
+            "id": "link",
+            "name": "Link",
+            "type": "link",
+            "value": "https://example.test/path",
+        },
     ],
 )
 def test_valid_typed_custom_field_values_are_accepted(field):
@@ -135,4 +140,6 @@ def test_valid_typed_custom_field_values_are_accepted(field):
 )
 def test_invalid_typed_custom_field_values_are_rejected(field):
     with pytest.raises(InvalidSkillDocument):
-        parse_document(canonicalize({"name": "Invalid field", "custom_fields": [field]}, "body"))
+        parse_document(
+            canonicalize({"name": "Invalid field", "custom_fields": [field]}, "body")
+        )
