@@ -522,7 +522,8 @@ DEFAULT_STUDIO_AGENTS: List[Dict[str, Any]] = [
             ),
             "envVars": {
                 "NODE_ENV": "development",
-                "VITE_HOST": "0.0.0.0",
+                # Seed-only default; existing persisted configs need separate handling.
+                "VITE_HOST": "127.0.0.1",
                 "PORT": "3000",
             },
             "secretBindings": [

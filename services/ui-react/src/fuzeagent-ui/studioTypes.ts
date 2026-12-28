@@ -424,7 +424,8 @@ export const DEFAULT_STUDIO_AGENTS: StudioAgent[] = [
       dockerfileOverlay: `FROM ghcr.io/izzywdev/fuzeagent/claude-runner-react-dev:latest\nUSER root\nRUN npx playwright install chromium\nUSER agent`,
       envVars: {
         NODE_ENV: 'development',
-        VITE_HOST: '0.0.0.0',
+        // Seed-only default; existing persisted configs need separate handling.
+        VITE_HOST: '127.0.0.1',
         PORT: '3000',
       },
       secretBindings: [
