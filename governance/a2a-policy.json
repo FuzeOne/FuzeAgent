@@ -2,7 +2,7 @@
   "$comment": "Policy for gate-a2a (FuzeSDLC scripts/gate_a2a.py). See governance/a2a-runtime-standard.md in FuzeSDLC. IF THIS FILE IS ABSENT THE GATE RUNS IN STRICT DEFAULTS -- absence is not permission. Every entry below documents a real, already-verified piece of wiring; none of it grants a soft pass on a gap that hasn't been checked.",
   "version": 1,
   "image": {
-    "repository": "ghcr.io/izzywdev/fuze-a2a",
+    "repository": "ghcr.io/fuzeone/fuze-a2a",
     "$comment": "The ONE shared A2A runtime image (agent-templates/a2a/Dockerfile, built by .github/workflows/release.yml). FuzeAgent owns the image and the frozen contract; it never builds a second one."
   },
   "creds": {
