@@ -17,7 +17,7 @@ imageRegistry:
 orchestrator:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-orchestrator
-    tag: be8ee77ebda5
+    tag: e88b939432aa
   # First-light guardrails (also the chart default; pinned here for clarity).
   execution:
     autonomous: true
@@ -51,17 +51,17 @@ orchestrator:
 hierarchyApi:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-hierarchy-api
-    tag: be8ee77ebda5
+    tag: e88b939432aa
 
 ui:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-ui
-    tag: be8ee77ebda5
+    tag: e88b939432aa
 
 mcpServer:
   image:
     repository: ghcr.io/fuzeone/fuzeagent-mcp-server
-    tag: be8ee77ebda5
+    tag: e88b939432aa
 
 # Admin console — host sits under the *.prod.fuzefront.com wildcard, which is
 # already behind Cloudflare Access email-OTP + routed through the CF tunnel to
