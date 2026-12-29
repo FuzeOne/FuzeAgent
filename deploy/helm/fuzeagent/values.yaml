@@ -93,6 +93,14 @@ orchestrator:
       enabled: false
       # First run status and inspect its output; switch to migrate only after review.
       mode: status
+  # Marketplace is a separate skill-only feature and migration boundary. It is
+  # available only when SkillBuilder is enabled and its own PreSync migration
+  # job is configured explicitly.
+  marketplace:
+    enabled: false
+    migrationJob:
+      enabled: false
+      mode: status
   resources:
     requests: { cpu: 150m, memory: 384Mi }
     limits: { cpu: "1", memory: 1Gi }

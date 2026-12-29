@@ -3,6 +3,7 @@ import './fuzeagent-ui/studio.css';
 import reactFlowStyles from '@xyflow/react/dist/style.css?inline';
 import studioStyles from './fuzeagent-ui/studio.css?inline';
 import skillBuilderStyles from './fuzeagent-ui/skillBuilder.css?inline';
+import marketplaceStyles from './fuzeagent-ui/marketplace.css?inline';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Network,
@@ -26,6 +27,7 @@ import {
   GitPullRequest,
   FolderGit2,
   BookOpenCheck,
+  Store,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
 import TasksView from './components/TasksView';
@@ -46,6 +48,7 @@ import {
   ProjectsWorkspace,
   AgentPersonaAvatarStudio,
   SkillBuilder,
+  Marketplace,
   CommandPalette,
   ToastBanner,
   useStudioState,
@@ -112,6 +115,11 @@ const NAV_META: Record<
     subtitle: 'Create, edit, publish, and manage reusable skills',
     group: 'Studio',
   },
+  marketplace: {
+    title: 'Marketplace',
+    subtitle: 'Discover and install published SkillBuilder skills',
+    group: 'Studio',
+  },
   tasks: {
     title: 'Task Orchestration',
     subtitle: 'Multi-pod parallel task assignment, priorities & live execution terminal',
@@ -128,6 +136,31 @@ const NAV_META: Record<
     group: 'Operations',
   },
 };
+
+const OPTIONAL_TAB_FLAGS: Partial<Record<StudioNavSection, string>> = {
+  chat: 'fuzeagent.tab.chat',
+  agents: 'fuzeagent.tab.agents',
+  projects: 'fuzeagent.tab.projects',
+  coding: 'fuzeagent.tab.coding',
+  templates: 'fuzeagent.tab.templates',
+  'env-setup': 'fuzeagent.tab.env-setup',
+  brains: 'fuzeagent.tab.brains',
+  personas: 'fuzeagent.tab.personas',
+  tasks: 'fuzeagent.tab.tasks',
+  sandboxes: 'fuzeagent.tab.sandboxes',
+  escalations: 'fuzeagent.tab.escalations',
+};
+
+function hostFeatureEnabled(flag: string): boolean {
+  const bridge = typeof window !== 'undefined' ? (window as any).__FUZEFRONT__ : null;
+  try {
+    return Boolean(
+      bridge?.features?.isEnabled?.(flag) ?? bridge?.unleash?.isEnabled?.(flag) ?? false
+    );
+  } catch {
+    return false;
+  }
+}
 
 function FuzeAgentDashboard() {
   // Backend-hydrated state
@@ -163,6 +196,7 @@ function FuzeAgentDashboard() {
   // Navigation & Deep-Link State
   const [activeSection, setActiveSection] = useState<StudioNavSection>('org-chart');
   const [skillBuilderEnabled, setSkillBuilderEnabled] = useState(false);
+  const [marketplaceEnabled, setMarketplaceEnabled] = useState(false);
   const [prefillProject, setPrefillProject] = useState<StudioProject | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     typeof window !== 'undefined' &&
@@ -195,13 +229,37 @@ function FuzeAgentDashboard() {
     return () => { live = false; };
   }, []);
 
+  const sectionIsEnabled = useCallback((section: StudioNavSection) => {
+    if (section === 'org-chart') return true;
+    if (section === 'skill-builder') return skillBuilderEnabled;
+    if (section === 'marketplace') return marketplaceEnabled;
+    const flag = OPTIONAL_TAB_FLAGS[section];
+    return flag ? hostFeatureEnabled(flag) : false;
+  }, [marketplaceEnabled, skillBuilderEnabled]);
+
+  const navigateTo = useCallback((section: StudioNavSection) => {
+    if (sectionIsEnabled(section)) setActiveSection(section);
+  }, [sectionIsEnabled]);
+
+  useEffect(() => {
+    if (!sectionIsEnabled(activeSection)) setActiveSection('org-chart');
+  }, [activeSection, sectionIsEnabled]);
+
+  useEffect(() => {
+    let live = true;
+    void import('./services/marketplaceApi').then(({ marketplaceApi }) => marketplaceApi.availability())
+      .then(result => { if (live) setMarketplaceEnabled(result.enabled && result.flag === 'fuzeagent.marketplace.enabled'); })
+      .catch(() => { if (live) setMarketplaceEnabled(false); });
+    return () => { live = false; };
+  }, []);
+
   // Federation exposes JavaScript without attaching its extracted CSS. Keep the
   // app's styles with the embedded module so the host can render it correctly.
   useEffect(() => {
     if (!isEmbedded) return;
     const style = document.createElement('style');
     style.dataset.fuzeagentStyles = 'embedded';
-    style.textContent = `${reactFlowStyles}\n${studioStyles}\n${skillBuilderStyles}`;
+    style.textContent = `${reactFlowStyles}\n${studioStyles}\n${skillBuilderStyles}\n${marketplaceStyles}`;
     document.head.appendChild(style);
     return () => style.remove();
   }, [isEmbedded]);
@@ -236,7 +294,8 @@ function FuzeAgentDashboard() {
         { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 11 },
         { id: 'escalations', label: 'Escalations', icon: '⚡', order: 12 },
         ...(skillBuilderEnabled ? [{ id: 'skill-builder', label: 'SkillBuilder', icon: '📚', order: 13 }] : []),
-      ]);
+        ...(marketplaceEnabled ? [{ id: 'marketplace', label: 'Marketplace', icon: '🛍️', order: 14 }] : []),
+      ].filter(item => sectionIsEnabled(item.id as StudioNavSection)));
     }
 
     const legacyMap: Record<string, StudioNavSection> = {
@@ -251,11 +310,11 @@ function FuzeAgentDashboard() {
       if (typeof target === 'string') {
         const clean = target.replace(/^\/?(app\/)?fuzeagent\/?/, '').replace(/^\//, '');
         if (clean in NAV_META) {
-          if (clean !== 'skill-builder' || skillBuilderEnabled) setActiveSection(clean as StudioNavSection);
+          navigateTo(clean as StudioNavSection);
         } else if (clean in legacyMap) {
-          setActiveSection(legacyMap[clean]);
+          navigateTo(legacyMap[clean]);
         } else if (clean === '') {
-          setActiveSection('org-chart');
+          navigateTo('org-chart');
         }
       }
     };
@@ -279,7 +338,7 @@ function FuzeAgentDashboard() {
         bridge.menu.remove('fuzeagent');
       }
     };
-  }, [organizations, skillBuilderEnabled]);
+  }, [organizations, marketplaceEnabled, navigateTo, sectionIsEnabled, skillBuilderEnabled]);
 
   // Background API Hydration (non-blocking so Studio renders instantly!)
   const loadData = useCallback(async () => {
@@ -352,31 +411,31 @@ function FuzeAgentDashboard() {
   // Cross-view navigation helpers
   const handleChatWithAgent = useCallback((agentId: string) => {
     setChatThreadId(agentId);
-    setActiveSection('chat');
-  }, []);
+    navigateTo('chat');
+  }, [navigateTo]);
 
   const handleChatWithOrchestrator = useCallback(() => {
     setChatThreadId('orchestrator');
-    setActiveSection('chat');
-  }, []);
+    navigateTo('chat');
+  }, [navigateTo]);
 
   const handleConfigureAgentEnv = useCallback((agentId: string) => {
     setEnvAgentId(agentId);
-    setActiveSection('env-setup');
-  }, []);
+    navigateTo('env-setup');
+  }, [navigateTo]);
 
   const handleManageBrains = useCallback(() => {
-    setActiveSection('brains');
-  }, []);
+    navigateTo('brains');
+  }, [navigateTo]);
 
   const handleViewOrgChart = useCallback(() => {
-    setActiveSection('org-chart');
-  }, []);
+    navigateTo('org-chart');
+  }, [navigateTo]);
 
   const handleLaunchProjectPr = useCallback((project: StudioProject) => {
     setPrefillProject(project);
-    setActiveSection('coding');
-  }, []);
+    navigateTo('coding');
+  }, [navigateTo]);
 
   const handleSaveAgentEnv = useCallback(
     (
@@ -506,6 +565,7 @@ function FuzeAgentDashboard() {
         { id: 'brains', label: 'Brains & Memory', icon: <Brain size={16} />, badge: '4-Tier' },
         { id: 'personas', label: 'Persona Studio', icon: <Palette size={16} /> },
         ...(skillBuilderEnabled ? [{ id: 'skill-builder' as const, label: 'SkillBuilder', icon: <BookOpenCheck size={16} /> }] : []),
+        ...(marketplaceEnabled ? [{ id: 'marketplace' as const, label: 'Marketplace', icon: <Store size={16} /> }] : []),
       ],
     },
     {
@@ -528,7 +588,8 @@ function FuzeAgentDashboard() {
         },
       ],
     },
-  ];
+  ].map(group => ({ ...group, items: group.items.filter(item => sectionIsEnabled(item.id)) }))
+    .filter(group => group.items.length > 0);
 
   const legacyAgentsForTasks = useMemo<Agent[]>(() => {
     if (apiAgents.length > 0) return apiAgents;
@@ -558,7 +619,7 @@ function FuzeAgentDashboard() {
         <div className="fa-sidebar-brand">
           <div
             style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', minWidth: 0 }}
-            onClick={() => setActiveSection('org-chart')}
+            onClick={() => navigateTo('org-chart')}
           >
             <div className="fa-brand-logo">FA</div>
             {!sidebarCollapsed && (
@@ -616,7 +677,7 @@ function FuzeAgentDashboard() {
                       key={item.id}
                       type="button"
                       className={`fa-nav-item ${isActive ? 'active' : ''}`}
-                      onClick={() => setActiveSection(item.id)}
+                      onClick={() => navigateTo(item.id)}
                       title={sidebarCollapsed ? item.label : undefined}
                       style={{ justifyContent: sidebarCollapsed ? 'center' : 'flex-start' }}
                     >
@@ -891,7 +952,7 @@ function FuzeAgentDashboard() {
           {activeSection === 'templates' && (
             <TemplatesAndImagesGrid
               onDeployFromBlueprint={() => setShowCreateModal(true)}
-              onConfigureEnvFromImage={() => setActiveSection('env-setup')}
+              onConfigureEnvFromImage={() => navigateTo('env-setup')}
             />
           )}
 
@@ -912,6 +973,7 @@ function FuzeAgentDashboard() {
           {activeSection === 'brains' && <BrainsMemoryHierarchy />}
           {activeSection === 'personas' && <AgentPersonaAvatarStudio />}
           {activeSection === 'skill-builder' && skillBuilderEnabled && <SkillBuilder organization={currentOrganization} agents={studioAgents.map(agent => ({ id: agent.id, name: agent.humanName }))} />}
+          {activeSection === 'marketplace' && marketplaceEnabled && <Marketplace />}
           {activeSection === 'tasks' && (
             <TasksView
               tasks={
@@ -957,7 +1019,8 @@ function FuzeAgentDashboard() {
         open={cmdPaletteOpen}
         onClose={() => setCmdPaletteOpen(false)}
         agents={studioAgents}
-        onNavigate={setActiveSection}
+        isSectionEnabled={sectionIsEnabled}
+        onNavigate={navigateTo}
         onChatWithAgent={handleChatWithAgent}
         onChatWithOrchestrator={handleChatWithOrchestrator}
         onConfigureAgentEnv={handleConfigureAgentEnv}
@@ -973,7 +1036,7 @@ function FuzeAgentDashboard() {
           onSubmit={handleCreateAgent}
           onOpenTemplatesHub={() => {
             setShowCreateModal(false);
-            setActiveSection('templates');
+            navigateTo('templates');
           }}
         />
       )}

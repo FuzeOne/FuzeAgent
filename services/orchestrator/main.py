@@ -91,6 +91,11 @@ except ImportError:
     from skillbuilder_permissions import router as skillbuilder_permissions_router
 
 try:
+    from .marketplace_router import router as marketplace_router
+except ImportError:
+    from marketplace_router import router as marketplace_router
+
+try:
     from .integrations_router import public_oauth_router
     from .integrations_router import router as integrations_router
 except ImportError:
@@ -768,6 +773,7 @@ app.include_router(tasks_compat_router)
 # SkillBuilder is independently release-gated (default OFF) at every route.
 app.include_router(skillbuilder_router)
 app.include_router(skillbuilder_permissions_router)
+app.include_router(marketplace_router)
 # GitHub OAuth / PAT & Claude OAuth / API Key Integrations + Autonomous Coding PR Pipeline
 app.include_router(integrations_router)
 app.include_router(public_oauth_router)

@@ -1,0 +1,71 @@
+{{- $marketplace := .Values.orchestrator.marketplace -}}
+{{- if and $marketplace.enabled (not .Values.orchestrator.skillBuilder.enabled) -}}
+{{- fail "orchestrator.marketplace.enabled requires orchestrator.skillBuilder.enabled=true" -}}
+{{- end -}}
+{{- if and $marketplace.enabled (or (not $marketplace.migrationJob.enabled) (ne $marketplace.migrationJob.mode "migrate")) -}}
+{{- fail "orchestrator.marketplace.enabled requires migrationJob.enabled=true and migrationJob.mode=migrate" -}}
+{{- end -}}
+{{- if $marketplace.migrationJob.enabled }}
+{{- if not (has $marketplace.migrationJob.mode (list "status" "migrate")) -}}
+{{- fail "orchestrator.marketplace.migrationJob.mode must be status or migrate" -}}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fuzeagent.fullname" . }}-marketplace-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fuzeagent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: marketplace-migrate
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  activeDeadlineSeconds: {{ $marketplace.migrationJob.activeDeadlineSeconds | default 300 }}
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        {{- include "fuzeagent.labels" . | nindent 8 }}
+        app.kubernetes.io/component: marketplace-migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: marketplace-migrate
+          image: "{{ .Values.orchestrator.image.repository }}:{{ .Values.orchestrator.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+{{- if eq $marketplace.migrationJob.mode "status" }}
+            - >-
+              set -eu;
+              python /app/marketplace_migrate.py status
+{{- else }}
+            - >-
+              set -eu;
+              python /app/marketplace_migrate.py status;
+              python /app/marketplace_migrate.py migrate;
+              python /app/marketplace_migrate.py status
+{{- end }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgresql://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@postgres:{{ .Values.postgres.port }}/{{ .Values.postgres.database }}"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+{{- end }}
