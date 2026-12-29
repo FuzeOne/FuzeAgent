@@ -21,6 +21,7 @@ export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   agents: StudioAgent[];
+  isSectionEnabled?: (section: StudioNavSection) => boolean;
   onNavigate: (section: StudioNavSection) => void;
   onChatWithAgent: (agentId: string) => void;
   onChatWithOrchestrator: () => void;
@@ -34,6 +35,7 @@ interface PaletteAction {
   subtitle: string;
   group: 'Navigation' | 'Agents & Chat' | 'Environment & Actions';
   icon: React.ReactNode;
+  section?: StudioNavSection;
   run: () => void;
 }
 
@@ -41,6 +43,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
   agents,
+  isSectionEnabled,
   onNavigate,
   onChatWithAgent,
   onChatWithOrchestrator,
@@ -67,6 +70,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Interactive Human Counterparts, Squads, Orchestrator & AI Agents graph',
         group: 'Navigation',
         icon: <Network size={15} />,
+        section: 'org-chart',
         run: () => onNavigate('org-chart'),
       },
       {
@@ -75,6 +79,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Supervise multi-agent delegations, @mentions, and live reasoning streams',
         group: 'Navigation',
         icon: <Sparkles size={15} />,
+        section: 'chat',
         run: onChatWithOrchestrator,
       },
       {
@@ -83,6 +88,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Browse AI agents, paired human counterparts, sandboxes & tasks',
         group: 'Navigation',
         icon: <Bot size={15} />,
+        section: 'agents',
         run: () => onNavigate('agents'),
       },
       {
@@ -91,6 +97,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Connect GitHub OAuth & Claude SDK tokens, develop features & open PRs',
         group: 'Navigation',
         icon: <GitPullRequest size={15} />,
+        section: 'coding',
         run: () => onNavigate('coding'),
       },
       {
@@ -99,6 +106,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Grid gallery of agent blueprints, Dockerfiles & Kaniko sandbox images',
         group: 'Navigation',
         icon: <Layers size={15} />,
+        section: 'templates',
         run: () => onNavigate('templates'),
       },
       {
@@ -107,6 +115,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Configure memory tiers, container image, setup.sh, tools & skills',
         group: 'Navigation',
         icon: <Sliders size={15} />,
+        section: 'env-setup',
         run: () => onNavigate('env-setup'),
       },
       {
@@ -115,6 +124,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Manage 4-tier brains, RRF distillation, S3 uploader & wiki docs',
         group: 'Navigation',
         icon: <Brain size={15} />,
+        section: 'brains',
         run: () => onNavigate('brains'),
       },
       {
@@ -123,6 +133,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Dispatch parallel pod tasks with live execution terminal',
         group: 'Navigation',
         icon: <ListTodo size={15} />,
+        section: 'tasks',
         run: () => onNavigate('tasks'),
       },
       {
@@ -131,6 +142,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Inspect running Kubernetes pods, TTL countdowns & logs',
         group: 'Navigation',
         icon: <Shield size={15} />,
+        section: 'sandboxes',
         run: () => onNavigate('sandboxes'),
       },
       {
@@ -139,6 +151,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Customize human names, bios & deterministic SVG avatars',
         group: 'Navigation',
         icon: <Palette size={15} />,
+        section: 'personas',
         run: () => onNavigate('personas'),
       },
       {
@@ -147,6 +160,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Review pending destructive actions & cost threshold requests',
         group: 'Navigation',
         icon: <AlertTriangle size={15} />,
+        section: 'escalations',
         run: () => onNavigate('escalations'),
       },
     ];
@@ -158,6 +172,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: `Direct stream · ${agent.squadName} · ${agent.imageTag.split('/').pop()}`,
         group: 'Agents & Chat' as const,
         icon: <MessageSquare size={15} />,
+        section: 'chat',
         run: () => onChatWithAgent(agent.id),
       },
       {
@@ -166,6 +181,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: `Memory, image, setup.sh, tools (${agent.tools.length}) & skills (${agent.skills.length})`,
         group: 'Environment & Actions' as const,
         icon: <Sliders size={15} />,
+        section: 'env-setup',
         run: () => onConfigureAgentEnv(agent.id),
       },
     ]);
@@ -177,12 +193,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Launch a new agent from template or custom container image',
         group: 'Environment & Actions',
         icon: <Bot size={15} />,
+        section: 'agents',
         run: onCreateAgent,
       },
     ];
 
-    return [...navItems, ...agentItems, ...extra];
-  }, [agents, onNavigate, onChatWithAgent, onChatWithOrchestrator, onConfigureAgentEnv, onCreateAgent]);
+    return [...navItems, ...agentItems, ...extra].filter(
+      (action) => !action.section || !isSectionEnabled || isSectionEnabled(action.section)
+    );
+  }, [agents, isSectionEnabled, onNavigate, onChatWithAgent, onChatWithOrchestrator, onConfigureAgentEnv, onCreateAgent]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

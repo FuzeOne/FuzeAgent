@@ -29,6 +29,7 @@ export { MultimodalS3Uploader } from './MultimodalS3Uploader';
 export { MultiTierContextPipeline } from './MultiTierContextPipeline';
 export { AgentPersonaAvatarStudio } from './AgentPersonaAvatarStudio';
 export { default as SkillBuilder } from './SkillBuilder';
+export { default as Marketplace } from './Marketplace';
 
 // Reusable UI Primitives & Backend-Hydrated Studio Hook
 export * from './components';

@@ -50,6 +50,11 @@ spec:
               value: "false"
             - name: FEATURE_FLAG_FUZEAGENT_SKILL_BUILDER_ENABLED
               value: {{ .Values.orchestrator.skillBuilder.enabled | quote }}
+            # Marketplace has a separate rollout flag and explicit PreSync migration job.
+            - name: RUN_MARKETPLACE_MIGRATIONS
+              value: "false"
+            - name: FEATURE_FLAG_FUZEAGENT_MARKETPLACE_ENABLED
+              value: {{ .Values.orchestrator.marketplace.enabled | quote }}
             # OTLP/HTTP traces -> FuzeInfra otel-collector (telemetry.py). Empty endpoint = off.
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.orchestrator.otel.endpoint | quote }}
