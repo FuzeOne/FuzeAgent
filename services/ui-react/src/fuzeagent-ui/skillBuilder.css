@@ -87,6 +87,7 @@
   .sb-tabs button { flex: 1; }
   .sb-editor-top { flex-direction: column; }
   .sb-editor-actions { justify-content: flex-start; width: 100%; }
+  .sb-editor-actions button { min-height: 42px; }
   .sb-field-grid { grid-template-columns: minmax(0, 1fr); }
   .sb-span { grid-column: auto; }
   .sb-section-title { align-items: stretch; flex-direction: column; }
@@ -95,6 +96,7 @@
   .sb-version { align-items: flex-start; }
   .sb-version .sb-secondary { flex: 0 0 auto; }
   .sb-restore-modal .sb-editor-actions { display: grid; grid-template-columns: 1fr; }
+  .sb-field input, .sb-field select, .sb-custom-control input:not([type=checkbox]), .sb-custom-control select { min-height: 42px; }
 }
 @media (max-width: 400px) {
   .sb-skill-row { align-items: flex-start; padding: 11px; }

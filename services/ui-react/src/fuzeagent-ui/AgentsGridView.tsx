@@ -213,9 +213,12 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
     statusFilter !== 'all';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div
+      className="fa-agents-grid-view"
+      style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}
+    >
       {/* Top Fleet KPI Strip */}
-      <div className="fa-kpi-grid">
+      <div className="fa-kpi-grid fa-agent-kpis">
         <KpiCard
           label="Active Agents"
           value={fleetKpis.activeCount}
@@ -271,7 +274,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
       {/* Filter & Search Toolbar */}
       <div
-        className="fa-card"
+        className="fa-card fa-agent-filter-card"
         style={{
           padding: '14px 16px',
           display: 'flex',
@@ -280,6 +283,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
         }}
       >
         <div
+          className="fa-agent-filter-row"
           style={{
             display: 'flex',
             flexWrap: 'wrap',
@@ -290,6 +294,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
         >
           {/* Search Input */}
           <div
+            className="fa-agent-search-wrap"
             style={{
               position: 'relative',
               flex: '1 1 280px',
@@ -344,6 +349,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
           {/* Right controls: Status Filter + Deploy CTA */}
           <div
+            className="fa-agent-controls"
             style={{
               display: 'flex',
               flexWrap: 'wrap',
@@ -351,7 +357,11 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
               gap: '10px',
             }}
           >
-            <div className="fa-tabs" role="tablist" aria-label="Filter agents by status">
+            <div
+              className="fa-tabs fa-agent-status-tabs"
+              role="tablist"
+              aria-label="Filter agents by status"
+            >
               {(
                 [
                   { id: 'all', label: 'All', count: statusCounts.all },
@@ -385,7 +395,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
             <button
               type="button"
-              className="fa-btn fa-btn-primary"
+              className="fa-btn fa-btn-primary fa-agent-deploy"
               onClick={onCreateAgent}
             >
               <Plus size={15} />
@@ -396,6 +406,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
         {/* Squad Filter Pills */}
         <div
+          className="fa-agent-squad-row"
           style={{
             display: 'flex',
             flexWrap: 'wrap',
@@ -406,7 +417,10 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
             borderTop: '1px solid var(--fa-border)',
           }}
         >
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px' }}>
+          <div
+            className="fa-agent-squad-list"
+            style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px' }}
+          >
             <button
               type="button"
               onClick={() => setSelectedSquadId('all')}
@@ -464,7 +478,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
           {hasActiveFilters && (
             <button
               type="button"
-              className="fa-btn fa-btn-ghost fa-btn-sm"
+              className="fa-btn fa-btn-ghost fa-btn-sm fa-agent-reset"
               onClick={() => {
                 setSearchQuery('');
                 setSelectedSquadId('all');
@@ -560,6 +574,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                 >
                   {/* Header: Avatar + Name/Role + Live Status */}
                   <div
+                    className="fa-agent-card-header"
                     style={{
                       display: 'flex',
                       alignItems: 'flex-start',
@@ -568,6 +583,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     }}
                   >
                     <div
+                      className="fa-agent-card-identity"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -714,6 +730,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
                   {/* Human Counterpart Pairing Strip */}
                   <div
+                    className="fa-agent-human-pair"
                     style={{
                       background: 'var(--fa-human-soft)',
                       border: '1px solid rgba(245, 158, 11, 0.3)',
@@ -917,6 +934,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
                   {/* Live Sandbox Telemetry Mini-Row */}
                   <div
+                    className="fa-agent-telemetry"
                     style={{
                       marginTop: 'auto',
                       display: 'grid',
@@ -1055,6 +1073,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
 
                 {/* 4 Crisp Card Footer Actions */}
                 <div
+                  className="fa-agent-card-actions"
                   style={{
                     padding: '11px 14px',
                     borderTop: '1px solid var(--fa-border)',

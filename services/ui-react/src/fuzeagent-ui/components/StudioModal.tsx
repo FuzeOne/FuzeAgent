@@ -51,6 +51,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           onClose();
         }
       }}
+      className="fa-modal-backdrop"
       style={{
         position: 'fixed',
         inset: 0,
@@ -68,7 +69,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
         aria-modal="true"
         aria-labelledby={ariaLabel ? undefined : titleId}
         aria-label={ariaLabel}
-        className={['fa-card', 'fa-card-seam', className].filter(Boolean).join(' ')}
+        className={['fa-modal-dialog', 'fa-card', 'fa-card-seam', className].filter(Boolean).join(' ')}
         style={{
           width: '100%',
           maxWidth: typeof maxWidth === 'number' ? `${maxWidth}px` : maxWidth,
@@ -79,17 +80,7 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           borderColor: 'var(--fa-border-strong)',
         }}
       >
-        <header
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'space-between',
-            gap: 12,
-            padding: '18px 20px 14px',
-            borderBottom: '1px solid var(--fa-border)',
-            flexShrink: 0,
-          }}
-        >
+        <header className="fa-modal-header">
           <div style={{ minWidth: 0, flex: 1 }}>
             <h2
               id={titleId}
@@ -128,29 +119,12 @@ export const StudioModal: React.FC<StudioModalProps> = ({
           </button>
         </header>
 
-        <div
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: 20,
-          }}
-        >
+        <div className="fa-modal-body">
           {children}
         </div>
 
         {footer && (
-          <footer
-            style={{
-              padding: '14px 20px',
-              borderTop: '1px solid var(--fa-border)',
-              background: 'var(--fa-bg-elevated)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'flex-end',
-              gap: 10,
-              flexShrink: 0,
-            }}
-          >
+          <footer className="fa-modal-footer">
             {footer}
           </footer>
         )}
