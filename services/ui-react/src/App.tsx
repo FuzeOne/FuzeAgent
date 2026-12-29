@@ -139,7 +139,6 @@ const NAV_META: Record<
 
 const OPTIONAL_TAB_FLAGS: Partial<Record<StudioNavSection, string>> = {
   chat: 'fuzeagent.tab.chat',
-  agents: 'fuzeagent.tab.agents',
   projects: 'fuzeagent.tab.projects',
   coding: 'fuzeagent.tab.coding',
   templates: 'fuzeagent.tab.templates',
@@ -230,7 +229,7 @@ function FuzeAgentDashboard() {
   }, []);
 
   const sectionIsEnabled = useCallback((section: StudioNavSection) => {
-    if (section === 'org-chart') return true;
+    if (section === 'org-chart' || section === 'agents') return true;
     if (section === 'skill-builder') return skillBuilderEnabled;
     if (section === 'marketplace') return marketplaceEnabled;
     const flag = OPTIONAL_TAB_FLAGS[section];
