@@ -34,10 +34,10 @@ orchestrator:
       enabled: true
       mode: migrate
   marketplace:
-    enabled: false
+    enabled: true
     migrationJob:
-      enabled: false
-      mode: status
+      enabled: true
+      mode: migrate
   auth:
     # Identity + authorization are the FuzeFront platform's. The orchestrator calls
     # the FuzeFront Security API in-cluster (GET /v1/security/session,
