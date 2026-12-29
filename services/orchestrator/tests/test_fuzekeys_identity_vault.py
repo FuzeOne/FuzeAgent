@@ -35,6 +35,7 @@ TEST_USER_EMAIL = "izzy.weinberg@gmail.com"
 SAMPLE_CLAUDE_OAUTH = "sk-ant-oat01-" + "fuzekeysIdentityTest0001a2b3"
 SAMPLE_CLAUDE_API = "sk-ant-api03-" + "fuzekeysIdentityTest0004c5d6"
 SAMPLE_GH_PAT = "ghp_" + "fuzekeysIdentityTest0007e8f9"
+SAMPLE_DELEGATION_TOKEN = "fzk_del_test_token_9876543210"
 
 
 def _make_mock_httpx_client(
@@ -116,6 +117,31 @@ def client() -> TestClient:
 
 
 class TestBuildUserSecretRef:
+    def test_default_fuzekeys_api_url_uses_port_8002(self):
+        assert fuzekeys_resolver.FUZEKEYS_API_URL.endswith(":8002")
+        assert (
+            fuzekeys_resolver.FUZEKEYS_API_URL
+            == "http://fuzekeys-backend.fuzekeys.svc.cluster.local:8002"
+        )
+
+    @pytest.mark.parametrize(
+        "secret_name,expected_provider",
+        [
+            ("claude-oauth-token", "fuzeagent-claude-oauth"),
+            ("anthropic-api-key", "fuzeagent-anthropic-key"),
+            ("github-token", "fuzeagent-github"),
+            ("custom_service_token", "fuzeagent-custom_service_token"),
+            ("fuzeagent-already-prefixed", "fuzeagent-already-prefixed"),
+        ],
+    )
+    def test_resolve_connector_provider_mapping(
+        self, secret_name: str, expected_provider: str
+    ):
+        assert (
+            fuzekeys_resolver._resolve_connector_provider(secret_name)
+            == expected_provider
+        )
+
     def test_builds_canonical_user_secret_ref(self):
         ref = fuzekeys_resolver.build_user_secret_ref(
             "  Izzy.Weinberg@Gmail.com  ", "Claude-OAuth-Token"
@@ -164,10 +190,10 @@ class TestFuzeKeysIdentityVaultResolver:
     @pytest.mark.asyncio
     async def test_store_user_secret_success_and_no_secret_in_logs(self, caplog):
         ctx, mock_client = _make_mock_httpx_client(
-            put_side_effect=lambda *_a, **_kw: _mock_response(200, {"ok": True})
+            put_side_effect=lambda *_a, **_kw: _mock_response(201, {"ok": True})
         )
         resolver = fuzekeys_resolver.FuzeKeysResolver(
-            base_url="http://fuzekeys.test:3000",
+            base_url="http://fuzekeys.test:8002",
             service_token="svc-token-xyz",
         )
 
@@ -180,26 +206,67 @@ class TestFuzeKeysIdentityVaultResolver:
                 secret_value=SAMPLE_CLAUDE_OAUTH,
                 org_id="org_fuze",
                 metadata={"provider": "claude", "secret": "should-be-stripped"},
+                delegation_token=f"Bearer {SAMPLE_DELEGATION_TOKEN}",
             )
 
         assert result == {
             "stored_in_fuzekeys": True,
             "secret_ref": f"users/{TEST_USER_EMAIL}/claude-oauth-token",
+            "provider": "fuzeagent-claude-oauth",
             "user_email": TEST_USER_EMAIL,
         }
         mock_client.put.assert_awaited_once()
         call_args = mock_client.put.call_args
         assert (
             call_args.args[0]
-            == f"http://fuzekeys.test:3000/api/v1/secrets/users/{TEST_USER_EMAIL}/claude-oauth-token"
+            == "http://fuzekeys.test:8002/api/v1/connectors/fuzeagent-claude-oauth/credential"
         )
         headers = call_args.kwargs["headers"]
         assert headers["X-Caller-Service"] == "fuzeagent-orchestrator"
         assert headers["X-User-Email"] == TEST_USER_EMAIL
         assert headers["X-Organization-Id"] == "org_fuze"
         assert headers["Authorization"] == "Bearer svc-token-xyz"
-        assert "secret" not in call_args.kwargs["json"]["metadata"]
+        assert headers["X-Fuze-Delegation"] == f"Bearer {SAMPLE_DELEGATION_TOKEN}"
+        body = call_args.kwargs["json"]
+        assert body["credential"] == {"value": SAMPLE_CLAUDE_OAUTH}
+        assert body["identity_email"] == TEST_USER_EMAIL
+        assert body["configuration"] == {"provider": "claude"}
+        assert "secret" not in body["configuration"]
         assert SAMPLE_CLAUDE_OAUTH not in caplog.text
+        assert SAMPLE_DELEGATION_TOKEN not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_store_user_secret_202_authorization_pending_fallback(self, caplog):
+        ctx, _ = _make_mock_httpx_client(
+            put_side_effect=lambda *_a, **_kw: _mock_response(
+                202, {"status": "authorization_pending"}
+            )
+        )
+        resolver = fuzekeys_resolver.FuzeKeysResolver(
+            base_url="http://fuzekeys.test:8002"
+        )
+
+        with caplog.at_level(logging.INFO, logger="fuzekeys_resolver"), patch(
+            "fuzekeys_resolver.httpx.AsyncClient", return_value=ctx
+        ):
+            result = await resolver.store_user_secret(
+                user_email=TEST_USER_EMAIL,
+                secret_name="claude-oauth-token",
+                secret_value=SAMPLE_CLAUDE_OAUTH,
+                org_id="org_fuze",
+                delegation_token=SAMPLE_DELEGATION_TOKEN,
+            )
+
+        assert result == {
+            "stored_in_fuzekeys": False,
+            "authorization_pending": True,
+            "secret_ref": f"users/{TEST_USER_EMAIL}/claude-oauth-token",
+            "provider": "fuzeagent-claude-oauth",
+            "user_email": TEST_USER_EMAIL,
+            "fallback": "integrations_vault",
+        }
+        assert SAMPLE_CLAUDE_OAUTH not in caplog.text
+        assert SAMPLE_DELEGATION_TOKEN not in caplog.text
 
     @pytest.mark.asyncio
     async def test_store_user_secret_graceful_fallback_when_unreachable(self, caplog):
@@ -207,7 +274,7 @@ class TestFuzeKeysIdentityVaultResolver:
             put_side_effect=httpx.ConnectError("FuzeKeys unreachable")
         )
         resolver = fuzekeys_resolver.FuzeKeysResolver(
-            base_url="http://fuzekeys.test:3000"
+            base_url="http://fuzekeys.test:8002"
         )
 
         with caplog.at_level(logging.WARNING, logger="fuzekeys_resolver"), patch(
@@ -223,6 +290,7 @@ class TestFuzeKeysIdentityVaultResolver:
         assert result == {
             "stored_in_fuzekeys": False,
             "secret_ref": f"users/{TEST_USER_EMAIL}/claude-oauth-token",
+            "provider": "fuzeagent-claude-oauth",
             "user_email": TEST_USER_EMAIL,
             "fallback": "integrations_vault",
         }
@@ -234,7 +302,7 @@ class TestFuzeKeysIdentityVaultResolver:
             put_side_effect=lambda *_a, **_kw: _mock_response(503, {"error": "down"})
         )
         resolver = fuzekeys_resolver.FuzeKeysResolver(
-            base_url="http://fuzekeys.test:3000"
+            base_url="http://fuzekeys.test:8002"
         )
 
         with patch("fuzekeys_resolver.httpx.AsyncClient", return_value=ctx):
@@ -246,17 +314,18 @@ class TestFuzeKeysIdentityVaultResolver:
             )
 
         assert result["stored_in_fuzekeys"] is False
+        assert result["provider"] == "fuzeagent-claude-oauth"
         assert result["fallback"] == "integrations_vault"
 
     @pytest.mark.asyncio
     async def test_resolve_user_secret_from_fuzekeys_first(self):
         ctx, mock_client = _make_mock_httpx_client(
             get_side_effect=lambda *_a, **_kw: _mock_response(
-                200, {"value": SAMPLE_CLAUDE_OAUTH}
+                200, {"credential": {"value": SAMPLE_CLAUDE_OAUTH}}
             )
         )
         resolver = fuzekeys_resolver.FuzeKeysResolver(
-            base_url="http://fuzekeys.test:3000",
+            base_url="http://fuzekeys.test:8002",
             service_token="svc-token-xyz",
         )
 
@@ -266,6 +335,7 @@ class TestFuzeKeysIdentityVaultResolver:
                 secret_name="claude-oauth-token",
                 key_name="CLAUDE_CODE_OAUTH_TOKEN",
                 org_id="org_fuze",
+                delegation_token=SAMPLE_DELEGATION_TOKEN,
             )
 
         assert val == SAMPLE_CLAUDE_OAUTH
@@ -273,10 +343,13 @@ class TestFuzeKeysIdentityVaultResolver:
         call_args = mock_client.get.call_args
         assert (
             call_args.args[0]
-            == f"http://fuzekeys.test:3000/api/v1/secrets/users/{TEST_USER_EMAIL}/claude-oauth-token"
+            == "http://fuzekeys.test:8002/api/v1/connectors/fuzeagent-claude-oauth/credential"
         )
-        assert call_args.kwargs["headers"]["X-User-Email"] == TEST_USER_EMAIL
-        assert call_args.kwargs["headers"]["X-Organization-Id"] == "org_fuze"
+        headers = call_args.kwargs["headers"]
+        assert headers["Authorization"] == "Bearer svc-token-xyz"
+        assert headers["X-Fuze-Delegation"] == f"Bearer {SAMPLE_DELEGATION_TOKEN}"
+        assert headers["X-User-Email"] == TEST_USER_EMAIL
+        assert headers["X-Organization-Id"] == "org_fuze"
 
     @pytest.mark.asyncio
     async def test_resolve_user_secret_falls_back_to_integrations_then_env(
@@ -293,7 +366,7 @@ class TestFuzeKeysIdentityVaultResolver:
             get_side_effect=httpx.ConnectError("FuzeKeys unreachable")
         )
         resolver = fuzekeys_resolver.FuzeKeysResolver(
-            base_url="http://fuzekeys.test:3000"
+            base_url="http://fuzekeys.test:8002"
         )
 
         with patch("fuzekeys_resolver.httpx.AsyncClient", return_value=ctx):
@@ -386,6 +459,7 @@ class TestClaudeConnectFuzeKeysSync:
                     "user_email": TEST_USER_EMAIL,
                     "store_in_fuzekeys": True,
                 },
+                headers={"X-Fuze-Delegation": f"Bearer {SAMPLE_DELEGATION_TOKEN}"},
             )
 
         assert resp.status_code == 200
@@ -411,6 +485,7 @@ class TestClaudeConnectFuzeKeysSync:
         assert kwargs["secret_name"] == "claude-oauth-token"
         assert kwargs["secret_value"] == SAMPLE_CLAUDE_OAUTH
         assert kwargs["org_id"] == "org_fuze"
+        assert kwargs["delegation_token"] == f"Bearer {SAMPLE_DELEGATION_TOKEN}"
 
         # Verify raw integrations_store metadata has no plaintext secret
         raw_entry = integrations_store._MEM_INTEGRATIONS[("org_fuze", "claude")]
@@ -460,7 +535,7 @@ class TestCodingRunsFuzeKeysInjection:
 
         fk_ctx, mock_fk_client = _make_mock_httpx_client(
             get_side_effect=lambda *_a, **_kw: _mock_response(
-                200, {"value": SAMPLE_CLAUDE_OAUTH}
+                200, {"credential": {"value": SAMPLE_CLAUDE_OAUTH}}
             )
         )
 
@@ -490,6 +565,7 @@ class TestCodingRunsFuzeKeysInjection:
                     "project_id": "proj_fuzeagent_01",
                     "user_email": TEST_USER_EMAIL,
                 },
+                headers={"X-Fuze-Delegation": SAMPLE_DELEGATION_TOKEN},
             )
 
         assert resp.status_code == 200
@@ -502,12 +578,14 @@ class TestCodingRunsFuzeKeysInjection:
         assert data["claude_credential_source"] == "fuzekeys"
         assert SAMPLE_CLAUDE_OAUTH not in resp.text
 
-        # Verify FuzeKeys was queried with X-User-Email
+        # Verify FuzeKeys was queried with connector credential endpoint, X-User-Email & X-Fuze-Delegation
         mock_fk_client.get.assert_awaited_once()
-        assert (
-            mock_fk_client.get.call_args.kwargs["headers"]["X-User-Email"]
-            == TEST_USER_EMAIL
+        assert mock_fk_client.get.call_args.args[0].endswith(
+            "/api/v1/connectors/fuzeagent-claude-oauth/credential"
         )
+        fk_headers = mock_fk_client.get.call_args.kwargs["headers"]
+        assert fk_headers["X-User-Email"] == TEST_USER_EMAIL
+        assert fk_headers["X-Fuze-Delegation"] == f"Bearer {SAMPLE_DELEGATION_TOKEN}"
 
         # Verify K8s ephemeral Secret received the FuzeKeys-resolved CLAUDE_CODE_OAUTH_TOKEN
         assert mock_core.create_namespaced_secret.called

@@ -160,12 +160,25 @@ class KubernetesSandboxDriver:
                 logger.info(
                     "🔐 Ephemeral credential resource created for pod %s", pod_name
                 )
-            except Exception as e:
+            except Exception as exc:
                 logger.warning(
                     "⚠️ Failed to create credential resource for pod %s: %s",
                     pod_name,
-                    type(e).__name__,
+                    type(exc).__name__,
                 )
+                return {
+                    "id": f"sbx-{short_id}",
+                    "podName": pod_name,
+                    "secretName": secret_name,
+                    "networkPolicyName": netpol_name,
+                    "namespace": self.namespace,
+                    "status": "failed",
+                    "image": self.normalize_sandbox_image(image),
+                    "timeoutSeconds": timeout_seconds,
+                    "startedAt": started_at,
+                    "mode": "k8s_pod",
+                    "error": f"Failed to create ephemeral sandbox secret: {exc}",
+                }
 
         # 2. Ephemeral NetworkPolicy definition
         if netpol_name and self.k8s_network_api:
@@ -273,12 +286,15 @@ class KubernetesSandboxDriver:
                 logger.warning(f"⚠️ Failed to create NetworkPolicy {netpol_name}: {e}")
 
         normalized_image = self.normalize_sandbox_image(image)
+        image_pull_policy = (
+            "Always" if normalized_image.endswith(":latest") else "IfNotPresent"
+        )
 
         # 3. Container command & execution script
         container_spec: Dict[str, Any] = {
             "name": "agent-runner",
             "image": normalized_image,
-            "imagePullPolicy": "IfNotPresent",
+            "imagePullPolicy": image_pull_policy,
             "env": k8s_env,
             "resources": {
                 "limits": {
@@ -348,6 +364,7 @@ class KubernetesSandboxDriver:
                 "namespace": self.namespace,
                 "labels": {
                     "app": "agent-sandbox",
+                    "app.kubernetes.io/part-of": "fuzeagent",
                     "managed-by": "fuzeagent",
                     "template-id": template_id.replace("_", "-")[:30],
                     "sandbox-id": short_id,
@@ -374,7 +391,7 @@ class KubernetesSandboxDriver:
                     {
                         "name": "workspace-storage",
                         "emptyDir": {
-                            "sizeLimit": "2Gi",
+                            "sizeLimit": "4Gi",
                         },
                     },
                     {

@@ -604,6 +604,7 @@ async def list_github_repos(
 async def connect_claude(
     payload: ClaudeConnectRequest,
     x_user_email: Optional[str] = Header(default=None, alias="X-User-Email"),
+    x_fuze_delegation: Optional[str] = Header(default=None, alias="X-Fuze-Delegation"),
 ) -> Dict[str, Any]:
     """Validate and store an encrypted Claude API Key or Claude OAuth token."""
     token = payload.token.strip()
@@ -695,6 +696,9 @@ async def connect_claude(
             else "anthropic-api-key"
         )
         try:
+            delegation = (
+                x_fuze_delegation if isinstance(x_fuze_delegation, str) else None
+            )
             fk_result = await fuzekeys_resolver.store_user_secret(
                 user_email=effective_user_email,
                 secret_name=secret_name,
@@ -705,6 +709,7 @@ async def connect_claude(
                     "auth_mode": auth_mode,
                     "model": effective_model,
                 },
+                delegation_token=delegation,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
