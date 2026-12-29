@@ -92,6 +92,7 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
   const [restoreTarget, setRestoreTarget] = useState<SkillVersion | null>(null);
   const [restoreNote, setRestoreNote] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const writeInFlight = useRef(false);
   const canEdit = (!selected || selected.isOwner || selected.canManage || selected.canEdit) && selected?.state !== 'archived';
   const canPublish = Boolean(selected?.canPublish);
 
@@ -144,7 +145,12 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
   };
 
   const save = useCallback(async (explicit = false) => {
-    if (!dirty || !canEdit) return;
+    if (!dirty || !canEdit || writeInFlight.current) return;
+    writeInFlight.current = true;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
     const document = mode === 'markdown' ? markdown : documentFromFields(canonicalFields(fields));
     setSaving(true); setError('');
     try {
@@ -160,7 +166,7 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
       await refreshList();
       if (explicit) setNotice('Draft saved.');
     } catch (requestError) { setError(errorMessage(requestError)); }
-    finally { setSaving(false); }
+    finally { writeInFlight.current = false; setSaving(false); }
   }, [canEdit, canonicalFields, dirty, documentFromFields, fields, markdown, mode, newOwnerAgentId, newOwnerType, organization?.id, refreshList, selected]);
 
   useEffect(() => {
@@ -199,20 +205,23 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
   };
 
   const publish = async () => {
-    if (!selected || !canPublish) return;
-    let current = selected;
-    if (dirty) {
-      try {
+    if (!selected || !canPublish || writeInFlight.current) return;
+    writeInFlight.current = true;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    setSaving(true); setError('');
+    try {
+      let current = selected;
+      if (dirty) {
         current = await skillBuilderApi.saveDraft(selected.id, mode === 'markdown' ? markdown : documentFromFields(canonicalFields(fields)), selected.revision);
         setSelected(current); setDirty(false);
-      } catch (requestError) { setError(errorMessage(requestError)); return; }
-    }
-    try {
-      setSaving(true); setError('');
+      }
       const updated = await skillBuilderApi.publish(current.id, current.revision);
       setSelected(updated); setNotice('Published as a new immutable version.'); await refreshList();
     } catch (requestError) { setError(errorMessage(requestError)); }
-    finally { setSaving(false); }
+    finally { writeInFlight.current = false; setSaving(false); }
   };
 
   const lifecycle = async (action: 'archive' | 'unarchive' | 'delete') => {
@@ -220,8 +229,14 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
     const prompt = action === 'delete' ? 'Soft delete this skill and revoke its shares? This cannot be undone.'
       : action === 'archive' ? 'Archive this skill? Recipients will lose access until you unarchive it.' : '';
     if (prompt && !window.confirm(prompt)) return;
+    if (writeInFlight.current) return;
+    writeInFlight.current = true;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    setSaving(true); setError('');
     try {
-      setSaving(true); setError('');
       let current = selected;
       if (dirty && action !== 'delete') {
         current = await skillBuilderApi.saveDraft(selected.id, mode === 'markdown' ? markdown : documentFromFields(canonicalFields(fields)), selected.revision);
@@ -231,13 +246,18 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
       else if (result) { setSelected(result); setNotice(action === 'archive' ? 'Skill archived.' : 'Skill unarchived.'); }
       await refreshList();
     } catch (requestError) { setError(errorMessage(requestError)); }
-    finally { setSaving(false); }
+    finally { writeInFlight.current = false; setSaving(false); }
   };
 
   const runRestore = async (modeToRestore: 'draft' | 'publish') => {
-    if (!selected || !restoreTarget || !restoreNote.trim()) return;
+    if (!selected || !restoreTarget || !restoreNote.trim() || writeInFlight.current) return;
+    writeInFlight.current = true;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    setSaving(true); setError('');
     try {
-      setSaving(true); setError('');
       const updated = await skillBuilderApi.restore(selected.id, restoreTarget.version, restoreNote.trim(), modeToRestore, selected.revision);
       setSelected(updated);
       const parsed = parseSkillDocument(updated.document);
@@ -245,7 +265,7 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
       setRestoreTarget(null); setRestoreNote(''); setNotice(modeToRestore === 'publish' ? 'Restored and published as a new version.' : 'Version restored to draft.');
       await refreshList();
     } catch (requestError) { setError(errorMessage(requestError)); }
-    finally { setSaving(false); }
+    finally { writeInFlight.current = false; setSaving(false); }
   };
 
   const copySkill = async () => {
@@ -262,7 +282,7 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
     <div className="sb-heading">
       <div><p className="sb-eyebrow">Skill library</p><h1>SkillBuilder</h1><p>Create, edit, and manage reusable skills.</p></div>
       {!editing && <button className="sb-primary" onClick={createNew}><FilePlus2 size={16} /> New skill</button>}
-      {editing && <button className="sb-secondary" onClick={() => { setSelected(null); setEditing(false); setDirty(false); void refreshList(); }}><ArrowLeft size={16} /> Back to skills</button>}
+      {editing && <button className="sb-secondary" onClick={() => { setSelected(null); setEditing(false); setDirty(false); void refreshList(); }} disabled={saving}><ArrowLeft size={16} /> Back to skills</button>}
     </div>
     {error && <div className="sb-alert sb-error" role="alert">{error}</div>}
     {notice && <div className="sb-alert sb-notice" role="status">{notice}</div>}
@@ -282,19 +302,19 @@ export default function SkillBuilder({ organization = null, agents = [] }: Skill
         {selected?.canCopy && selected.latestVersion && <button className="sb-secondary" onClick={() => void copySkill()}><Copy size={15} /> Copy latest</button>}
         {(!selected || selected.state !== 'archived') && canEdit && <button className="sb-secondary" onClick={() => void save(true)} disabled={!dirty || saving}><Save size={15} /> Save draft</button>}
         {selected && canPublish && selected.state !== 'archived' && <button className="sb-primary" onClick={() => void publish()} disabled={saving}><Upload size={15} /> Publish</button>}
-        {selected && (selected.isOwner || selected.canManage) && selected.state !== 'archived' && <button className="sb-secondary" onClick={() => void lifecycle('archive')}><Archive size={15} /> Archive</button>}
-        {selected && (selected.isOwner || selected.canManage) && selected.state === 'archived' && <button className="sb-secondary" onClick={() => void lifecycle('unarchive')}>Unarchive</button>}
-        {selected && (selected.isOwner || selected.canManage) && <button className="sb-danger" onClick={() => void lifecycle('delete')} aria-label="Soft delete skill"><Trash2 size={15} /></button>}
+        {selected && (selected.isOwner || selected.canManage) && selected.state !== 'archived' && <button className="sb-secondary" onClick={() => void lifecycle('archive')} disabled={saving}><Archive size={15} /> Archive</button>}
+        {selected && (selected.isOwner || selected.canManage) && selected.state === 'archived' && <button className="sb-secondary" onClick={() => void lifecycle('unarchive')} disabled={saving}>Unarchive</button>}
+        {selected && (selected.isOwner || selected.canManage) && <button className="sb-danger" onClick={() => void lifecycle('delete')} aria-label="Soft delete skill" disabled={saving}><Trash2 size={15} /></button>}
       </div></div>
       {selected && !canEdit && <p className="sb-readonly">You have {selected.permission} access. Drafts are only visible to owners and editors.</p>}
-      <div className="sb-mode-tabs" role="tablist" aria-label="Editor mode"><button role="tab" aria-selected={mode === 'guided'} className={mode === 'guided' ? 'active' : ''} onClick={() => switchMode('guided')}>Guided editor</button><button role="tab" aria-selected={mode === 'markdown'} className={mode === 'markdown' ? 'active' : ''} onClick={() => switchMode('markdown')}><Code2 size={15} /> Markdown</button></div>
-      {mode === 'markdown' ? <label className="sb-markdown-label">Canonical Markdown with frontmatter<textarea className="sb-markdown" value={markdown} onChange={event => { setMarkdown(event.target.value); setDirty(true); }} spellCheck={false} readOnly={!canEdit} /></label> : <div className="sb-form">
-      <div className="sb-field-grid">{!selected && <><label className="sb-field">Owner<select value={newOwnerType} onChange={event => setNewOwnerType(event.target.value as typeof newOwnerType)}><option value="person">Personal</option>{organization && <option value="organization">Organization · {organization.name}</option>}{agents.length > 0 && <option value="agent">Agent owned</option>}</select></label>{newOwnerType === 'agent' && <label className="sb-field">Agent owner<select value={newOwnerAgentId} onChange={event => setNewOwnerAgentId(event.target.value)} required>{agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select></label>}</>}<label className="sb-field">Name<input value={fields.name} onChange={event => setField('name', event.target.value)} disabled={!canEdit} maxLength={120} required /></label><label className="sb-field">Category<input value={fields.category} onChange={event => setField('category', event.target.value)} disabled={!canEdit} /></label><label className="sb-field sb-span">Description<textarea value={fields.description} onChange={event => setField('description', event.target.value)} disabled={!canEdit} rows={2} maxLength={500} /></label><label className="sb-field">Icon<input value={fields.icon} onChange={event => setField('icon', event.target.value)} disabled={!canEdit} /></label><label className="sb-field">Tags<div className="sb-tag-input"><input value={tagDraft} onChange={event => setTagDraft(event.target.value)} disabled={!canEdit} onKeyDown={event => { if (event.key === 'Enter' && tagDraft.trim()) { event.preventDefault(); setField('tags', [...fields.tags, tagDraft.trim()]); setTagDraft(''); } }} placeholder="Type a tag and press Enter" /><span>{fields.tags.join(', ') || 'None'}</span></div></label><label className="sb-field sb-span">Instructions<textarea className="sb-instructions" value={fields.instructions} onChange={event => setField('instructions', event.target.value)} disabled={!canEdit} rows={12} /></label></div>
-        <section className="sb-custom-section"><div className="sb-section-title"><div><h3>Custom fields</h3><p>Typed metadata saved with this skill.</p></div><label className="sb-field sb-catalog">Add from catalog<select value="" onChange={event => addCatalogField(event.target.value)} disabled={!canEdit}><option value="">Choose a field…</option>{catalog.filter(field => !customFieldIds.has(field.id)).map(field => <option key={field.id} value={field.id}>{field.name} · {field.type.replace('_', ' ')}</option>)}</select></label></div>
-          {fields.customFields.map(field => <div className="sb-custom-field" key={field.id}><div><strong>{field.name}</strong><small>{field.type.replace('_', ' ')}</small></div><label className="sb-custom-control">{field.type === 'boolean' ? <input type="checkbox" checked={Boolean(fields.customValues[field.id])} onChange={event => updateCustomValue(field.id, event.target.checked)} disabled={!canEdit} /> : field.type === 'single_choice' ? <select value={String(fields.customValues[field.id] ?? '')} onChange={event => updateCustomValue(field.id, event.target.value)} disabled={!canEdit}><option value="">Choose…</option>{field.options?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : field.type === 'multi_choice' ? <select multiple value={Array.isArray(fields.customValues[field.id]) ? fields.customValues[field.id] as string[] : []} onChange={event => updateCustomValue(field.id, Array.from(event.target.selectedOptions, option => option.value))} disabled={!canEdit}>{field.options?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : <input type={field.type === 'link' ? 'url' : field.type} value={String(fields.customValues[field.id] ?? '')} onChange={event => updateCustomValue(field.id, field.type === 'number' ? (event.target.value === '' ? '' : Number(event.target.value)) : event.target.value)} disabled={!canEdit} required={Boolean(field.required)} />}</label>{canEdit && <button className="sb-icon-button" aria-label={`Remove ${field.name}`} onClick={() => { setField('customFields', fields.customFields.filter(value => value.id !== field.id)); const next = { ...fields.customValues }; delete next[field.id]; setField('customValues', next); }}><Trash2 size={14} /></button>}</div>)}
+      <div className="sb-mode-tabs" role="tablist" aria-label="Editor mode"><button role="tab" aria-selected={mode === 'guided'} className={mode === 'guided' ? 'active' : ''} onClick={() => switchMode('guided')} disabled={saving}>Guided editor</button><button role="tab" aria-selected={mode === 'markdown'} className={mode === 'markdown' ? 'active' : ''} onClick={() => switchMode('markdown')} disabled={saving}><Code2 size={15} /> Markdown</button></div>
+      {mode === 'markdown' ? <label className="sb-markdown-label">Canonical Markdown with frontmatter<textarea className="sb-markdown" value={markdown} onChange={event => { setMarkdown(event.target.value); setDirty(true); }} spellCheck={false} readOnly={!canEdit || saving} /></label> : <div className="sb-form">
+      <div className="sb-field-grid">{!selected && <><label className="sb-field">Owner<select disabled={saving} value={newOwnerType} onChange={event => setNewOwnerType(event.target.value as typeof newOwnerType)}><option value="person">Personal</option>{organization && <option value="organization">Organization · {organization.name}</option>}{agents.length > 0 && <option value="agent">Agent owned</option>}</select></label>{newOwnerType === 'agent' && <label className="sb-field">Agent owner<select disabled={saving} value={newOwnerAgentId} onChange={event => setNewOwnerAgentId(event.target.value)} required>{agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select></label>}</>}<label className="sb-field">Name<input value={fields.name} onChange={event => setField('name', event.target.value)} disabled={!canEdit || saving} maxLength={120} required /></label><label className="sb-field">Category<input value={fields.category} onChange={event => setField('category', event.target.value)} disabled={!canEdit || saving} /></label><label className="sb-field sb-span">Description<textarea value={fields.description} onChange={event => setField('description', event.target.value)} disabled={!canEdit || saving} rows={2} maxLength={500} /></label><label className="sb-field">Icon<input value={fields.icon} onChange={event => setField('icon', event.target.value)} disabled={!canEdit || saving} /></label><label className="sb-field">Tags<div className="sb-tag-input"><input value={tagDraft} onChange={event => setTagDraft(event.target.value)} disabled={!canEdit || saving} onKeyDown={event => { if (event.key === 'Enter' && tagDraft.trim()) { event.preventDefault(); setField('tags', [...fields.tags, tagDraft.trim()]); setTagDraft(''); } }} placeholder="Type a tag and press Enter" /><span>{fields.tags.join(', ') || 'None'}</span></div></label><label className="sb-field sb-span">Instructions<textarea className="sb-instructions" value={fields.instructions} onChange={event => setField('instructions', event.target.value)} disabled={!canEdit || saving} rows={12} /></label></div>
+        <section className="sb-custom-section"><div className="sb-section-title"><div><h3>Custom fields</h3><p>Typed metadata saved with this skill.</p></div><label className="sb-field sb-catalog">Add from catalog<select value="" onChange={event => addCatalogField(event.target.value)} disabled={!canEdit || saving}><option value="">Choose a field…</option>{catalog.filter(field => !customFieldIds.has(field.id)).map(field => <option key={field.id} value={field.id}>{field.name} · {field.type.replace('_', ' ')}</option>)}</select></label></div>
+          {fields.customFields.map(field => <div className="sb-custom-field" key={field.id}><div><strong>{field.name}</strong><small>{field.type.replace('_', ' ')}</small></div><label className="sb-custom-control">{field.type === 'boolean' ? <input type="checkbox" checked={Boolean(fields.customValues[field.id])} onChange={event => updateCustomValue(field.id, event.target.checked)} disabled={!canEdit || saving} /> : field.type === 'single_choice' ? <select value={String(fields.customValues[field.id] ?? '')} onChange={event => updateCustomValue(field.id, event.target.value)} disabled={!canEdit || saving}><option value="">Choose…</option>{field.options?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : field.type === 'multi_choice' ? <select multiple value={Array.isArray(fields.customValues[field.id]) ? fields.customValues[field.id] as string[] : []} onChange={event => updateCustomValue(field.id, Array.from(event.target.selectedOptions, option => option.value))} disabled={!canEdit || saving}>{field.options?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select> : <input type={field.type === 'link' ? 'url' : field.type} value={String(fields.customValues[field.id] ?? '')} onChange={event => updateCustomValue(field.id, field.type === 'number' ? (event.target.value === '' ? '' : Number(event.target.value)) : event.target.value)} disabled={!canEdit || saving} required={Boolean(field.required)} />}</label>{canEdit && <button disabled={saving} className="sb-icon-button" aria-label={`Remove ${field.name}`} onClick={() => { setField('customFields', fields.customFields.filter(value => value.id !== field.id)); const next = { ...fields.customValues }; delete next[field.id]; setField('customValues', next); }}><Trash2 size={14} /></button>}</div>)}
         </section>
       </div>}
-      {selected && <section className="sb-history"><h3><Clock3 size={16} /> Published versions</h3>{selected.versions.length === 0 ? <p>No published versions yet.</p> : selected.versions.map(version => <div className="sb-version" key={version.version}><div><strong>Version {version.version}</strong><span>{version.note || 'Published skill snapshot'}</span><small>{formatDate(version.createdAt)}</small></div>{selected.canEdit || selected.canManage ? <button className="sb-secondary" onClick={() => { setRestoreTarget(version); setRestoreNote(''); }}><RotateCcw size={14} /> Restore</button> : null}</div>)}</section>}
+      {selected && <section className="sb-history"><h3><Clock3 size={16} /> Published versions</h3>{selected.versions.length === 0 ? <p>No published versions yet.</p> : selected.versions.map(version => <div className="sb-version" key={version.version}><div><strong>Version {version.version}</strong><span>{version.note || 'Published skill snapshot'}</span><small>{formatDate(version.createdAt)}</small></div>{selected.canEdit || selected.canManage ? <button className="sb-secondary" onClick={() => { setRestoreTarget(version); setRestoreNote(''); }} disabled={saving}><RotateCcw size={14} /> Restore</button> : null}</div>)}</section>}
       {restoreTarget && <div className="sb-modal-backdrop" role="presentation"><section className="sb-restore-modal" role="dialog" aria-modal="true" aria-labelledby="sb-restore-title"><h3 id="sb-restore-title">Restore version {restoreTarget.version}</h3><p>Restoring creates a new draft or published version. Existing history is preserved.</p><label className="sb-field">Restore note<textarea value={restoreNote} onChange={event => setRestoreNote(event.target.value)} rows={3} required /></label><div className="sb-editor-actions"><button className="sb-secondary" onClick={() => setRestoreTarget(null)}>Cancel</button><button className="sb-secondary" disabled={!restoreNote.trim() || saving} onClick={() => void runRestore('draft')}>Restore to draft</button><button className="sb-primary" disabled={!restoreNote.trim() || saving || !canPublish} onClick={() => void runRestore('publish')}>Restore and publish</button></div></section></div>}
     </div>}
   </section>;
