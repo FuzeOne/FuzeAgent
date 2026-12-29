@@ -21,7 +21,18 @@ except ImportError:  # pragma: no cover - flat orchestrator imports
     from database import DATABASE_URL
 
 MIGRATIONS_DIR = Path(__file__).parent / "marketplace_migrations"
-TRACKING_TABLE = "asset_marketplace_schema_migrations"
+CREATE_TRACKING_TABLE_SQL = """
+    CREATE TABLE IF NOT EXISTS asset_marketplace_schema_migrations (
+        version TEXT PRIMARY KEY,
+        filename TEXT NOT NULL,
+        checksum CHAR(64) NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """
+INSERT_TRACKING_ROW_SQL = """
+    INSERT INTO asset_marketplace_schema_migrations(version, filename, checksum)
+    VALUES($1, $2, $3)
+    """
 
 
 @dataclass(frozen=True)
@@ -91,21 +102,14 @@ class MarketplaceMigrationRunner:
         return current, pending
 
     async def migrate(self) -> list[str]:
-        await self.connection.execute(f"""
-            CREATE TABLE IF NOT EXISTS {TRACKING_TABLE} (
-                version TEXT PRIMARY KEY,
-                filename TEXT NOT NULL,
-                checksum CHAR(64) NOT NULL,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-            """)
+        await self.connection.execute(CREATE_TRACKING_TABLE_SQL)
         _, pending = await self.status()
         applied: list[str] = []
         for migration in pending:
             async with self.connection.transaction():
                 await self.connection.execute(migration.sql)
                 await self.connection.execute(
-                    f"INSERT INTO {TRACKING_TABLE}(version, filename, checksum) VALUES($1,$2,$3)",
+                    INSERT_TRACKING_ROW_SQL,
                     migration.version,
                     migration.filename,
                     migration.checksum,
