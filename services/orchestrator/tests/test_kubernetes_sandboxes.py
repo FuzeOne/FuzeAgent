@@ -248,6 +248,73 @@ class TestKubernetesSandboxDriverNative:
         result = await driver.terminate_sandbox_pod("pod-123", "sec-123", "net-123")
         assert result is True
 
+    @pytest.mark.asyncio
+    async def test_latest_image_uses_always_pull_policy_and_hardened_spec(self):
+        driver = KubernetesSandboxDriver(namespace="fuzeagent-test")
+        mock_core = MagicMock()
+        mock_network = MagicMock()
+        driver.k8s_core_api = mock_core
+        driver.k8s_network_api = mock_network
+
+        await driver.spawn_sandbox_pod(
+            template_id="python-dev-v2",
+            image="ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest",
+            env_vars={},
+        )
+
+        pod_body = mock_core.create_namespaced_pod.call_args[1]["body"]
+        assert (
+            pod_body["metadata"]["labels"]["app.kubernetes.io/part-of"] == "fuzeagent"
+        )
+        container = pod_body["spec"]["containers"][0]
+        assert container["imagePullPolicy"] == "Always"
+        workspace_vol = next(
+            v for v in pod_body["spec"]["volumes"] if v["name"] == "workspace-storage"
+        )
+        assert workspace_vol["emptyDir"]["sizeLimit"] == "4Gi"
+
+    @pytest.mark.asyncio
+    async def test_pinned_sha_image_uses_if_not_present_pull_policy(self):
+        driver = KubernetesSandboxDriver(namespace="fuzeagent-test")
+        mock_core = MagicMock()
+        mock_network = MagicMock()
+        driver.k8s_core_api = mock_core
+        driver.k8s_network_api = mock_network
+
+        await driver.spawn_sandbox_pod(
+            template_id="python-dev-v2",
+            image="ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev@sha256:abcdef1234567890",
+            env_vars={},
+        )
+
+        pod_body = mock_core.create_namespaced_pod.call_args[1]["body"]
+        container = pod_body["spec"]["containers"][0]
+        assert container["imagePullPolicy"] == "IfNotPresent"
+
+    @pytest.mark.asyncio
+    async def test_spawn_fails_fast_when_secret_creation_fails(self):
+        driver = KubernetesSandboxDriver(namespace="fuzeagent-test")
+        mock_core = MagicMock()
+        mock_network = MagicMock()
+        mock_core.create_namespaced_secret.side_effect = ApiException(
+            status=403, reason="Forbidden"
+        )
+        driver.k8s_core_api = mock_core
+        driver.k8s_network_api = mock_network
+
+        res = await driver.spawn_sandbox_pod(
+            template_id="python-dev-v2",
+            image="ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest",
+            env_vars={},
+            secrets={"GITHUB_TOKEN": "ghp_mock123"},  # nosec B105
+        )
+
+        assert res["status"] == "failed"
+        assert "error" in res
+        assert "Failed to create ephemeral sandbox secret:" in res["error"]
+        assert not mock_core.create_namespaced_pod.called
+        assert not mock_network.create_namespaced_network_policy.called
+
 
 # ---------------------------------------------------------------------------
 # Test Suite 3: REST Endpoints (Registry, Templates & Sandboxes)

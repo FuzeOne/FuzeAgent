@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -305,21 +306,57 @@ class ProgressReporter:
             "X-Fuze-Callback-Token": self.config.callback_token,
             "User-Agent": "FuzeAgent-Code-PR-Runner/1.0",
         }
-        try:
-            if httpx is not None:
-                with httpx.Client(timeout=15.0) as client:
-                    client.post(self.config.callback_url, json=payload, headers=headers)
-            else:
-                req = urllib.request.Request(
-                    self.config.callback_url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers=headers,
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=15.0):
-                    pass
-        except Exception as exc:
-            safe_exc = self.sanitize(str(exc))
+        retry_delays = (0.5, 1.5)
+        max_attempts = len(retry_delays) + 1
+        last_exc: Optional[Exception] = None
+
+        for attempt in range(max_attempts):
+            try:
+                if httpx is not None:
+                    with httpx.Client(timeout=15.0) as client:
+                        resp = client.post(
+                            self.config.callback_url,
+                            json=payload,
+                            headers=headers,
+                        )
+                    if resp.status_code >= 500:
+                        raise OSError(f"HTTP {resp.status_code}")
+                    return
+                else:
+                    req = urllib.request.Request(
+                        self.config.callback_url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=15.0) as resp:
+                        status = getattr(resp, "status", 200) or 200
+                        if status >= 500:
+                            raise OSError(f"HTTP {status}")
+                    return
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code < 500 or attempt >= len(retry_delays):
+                    break
+                time.sleep(retry_delays[attempt])
+            except (urllib.error.URLError, OSError) as exc:
+                last_exc = exc
+                if attempt >= len(retry_delays):
+                    break
+                time.sleep(retry_delays[attempt])
+            except Exception as exc:
+                last_exc = exc
+                if (
+                    httpx is not None
+                    and isinstance(exc, httpx.HTTPError)
+                    and attempt < len(retry_delays)
+                ):
+                    time.sleep(retry_delays[attempt])
+                    continue
+                break
+
+        if last_exc is not None:
+            safe_exc = self.sanitize(str(last_exc))
             print(
                 f"[fuze-code-pr] Callback delivery warning: {safe_exc}",
                 file=sys.stderr,
@@ -1029,7 +1066,14 @@ def run_coding_pipeline(
                 "Either CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY is required."
             )
 
-        with tempfile.TemporaryDirectory(prefix="fuze-code-pr-") as tmpdir:
+        workspace_base_dir = (
+            "/workspace"
+            if os.path.isdir("/workspace") and os.access("/workspace", os.W_OK)
+            else None
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="fuze-code-pr-", dir=workspace_base_dir
+        ) as tmpdir:
             tmp_path = Path(tmpdir)
             askpass_path = _create_git_askpass(tmp_path / "askpass")
             workspace = tmp_path / "workspace"

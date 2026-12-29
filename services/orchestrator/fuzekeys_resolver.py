@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 FUZEKEYS_API_URL = os.getenv(
     "FUZEKEYS_API_URL",
     os.getenv(
-        "FUZEKEYS_URL", "http://fuzekeys-backend.fuzekeys.svc.cluster.local:3000"
+        "FUZEKEYS_URL", "http://fuzekeys-backend.fuzekeys.svc.cluster.local:8002"
     ),
 )
 SERVICE_TOKEN = os.getenv("FUZEFRONT_SECURITY_SERVICE_TOKEN", "")
@@ -31,6 +31,13 @@ _USER_EMAIL_PATTERN = re.compile(
 )
 _SECRET_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SECRET_REF_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@+-]{0,255}$")
+_CONNECTOR_PROVIDER_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
+_CONNECTOR_SANITIZE_PATTERN = re.compile(r"[^a-z0-9._-]+")
+_CONNECTOR_PROVIDER_MAP: Dict[str, str] = {
+    "claude-oauth-token": "fuzeagent-claude-oauth",
+    "anthropic-api-key": "fuzeagent-anthropic-key",
+    "github-token": "fuzeagent-github",
+}
 
 _LAST_RESOLUTION_SOURCE: contextvars.ContextVar[Optional[str]] = (
     contextvars.ContextVar("fuzekeys_last_resolution_source", default=None)
@@ -78,6 +85,24 @@ def _validate_secret_ref(secret_ref: str) -> str:
     return cleaned
 
 
+def _resolve_connector_provider(secret_name: str) -> str:
+    """Map a secret name to a valid FuzeKeys connector provider slug."""
+    cleaned = (secret_name or "").strip().lower()
+    if not cleaned:
+        raise ValueError("Invalid secret_name for FuzeKeys connector provider.")
+    if cleaned in _CONNECTOR_PROVIDER_MAP:
+        return _CONNECTOR_PROVIDER_MAP[cleaned]
+    sanitized = _CONNECTOR_SANITIZE_PATTERN.sub("-", cleaned).strip("._-")
+    if not sanitized:
+        raise ValueError("Invalid secret_name for FuzeKeys connector provider.")
+    provider = (
+        sanitized if sanitized.startswith("fuzeagent-") else f"fuzeagent-{sanitized}"
+    )[:80]
+    if not _CONNECTOR_PROVIDER_PATTERN.match(provider):
+        raise ValueError("Invalid FuzeKeys connector provider slug.")
+    return provider
+
+
 class FuzeKeysResolver:
     """Queries FuzeKeys Vault and decrypts runtime secrets for sandboxed agent pods."""
 
@@ -99,6 +124,7 @@ class FuzeKeysResolver:
         self,
         org_id: Optional[str] = None,
         user_email: Optional[str] = None,
+        delegation_token: Optional[str] = None,
     ) -> Dict[str, str]:
         headers = {
             "Content-Type": "application/json",
@@ -106,6 +132,12 @@ class FuzeKeysResolver:
         }
         if self.service_token:
             headers["Authorization"] = f"Bearer {self.service_token}"
+        if delegation_token and delegation_token.strip():
+            raw_delegation = delegation_token.strip()
+            if raw_delegation.lower().startswith("bearer "):
+                raw_delegation = raw_delegation[7:].strip()
+            if raw_delegation:
+                headers["X-Fuze-Delegation"] = f"Bearer {raw_delegation}"
         if org_id:
             headers["X-Organization-Id"] = org_id
         if user_email and user_email.strip():
@@ -119,15 +151,21 @@ class FuzeKeysResolver:
         secret_value: str,
         org_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        delegation_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Store a user-scoped secret in FuzeKeys Vault, falling back gracefully if unreachable."""
         secret_ref = build_user_secret_ref(user_email, secret_name)
         normalized_email = user_email.strip().lower()
         safe_name = secret_name.strip().lower()
+        provider = _resolve_connector_provider(safe_name)
         if not secret_value or not str(secret_value).strip():
             raise ValueError("secret_value must not be empty.")
 
-        headers = self._build_headers(org_id=org_id, user_email=normalized_email)
+        headers = self._build_headers(
+            org_id=org_id,
+            user_email=normalized_email,
+            delegation_token=delegation_token,
+        )
         safe_metadata = (
             {
                 k: v
@@ -138,25 +176,35 @@ class FuzeKeysResolver:
             else {}
         )
         payload: Dict[str, Any] = {
-            "value": str(secret_value),
-            "user_email": normalized_email,
-            "secret_name": safe_name,
+            "credential": {"value": str(secret_value)},
+            "identity_email": normalized_email,
+            "configuration": safe_metadata,
         }
-        if org_id:
-            payload["organization_id"] = org_id
-        if safe_metadata:
-            payload["metadata"] = safe_metadata
 
-        url = f"{self.base_url}/api/v1/secrets/{secret_ref}"
+        url = f"{self.base_url}/api/v1/connectors/{provider}/credential"
         try:
             async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.put(url, headers=headers, json=payload)
-            if 200 <= resp.status_code < 300:
+            if resp.status_code in (200, 201):
                 logger.debug("Stored user credential in FuzeKeys vault")
                 return {
                     "stored_in_fuzekeys": True,
                     "secret_ref": secret_ref,
+                    "provider": provider,
                     "user_email": normalized_email,
+                }
+            if resp.status_code == 202:
+                logger.info(
+                    "FuzeKeys store_user_secret returned HTTP 202 (authorization_pending); "
+                    "falling back to integrations_vault"
+                )
+                return {
+                    "stored_in_fuzekeys": False,
+                    "authorization_pending": True,
+                    "secret_ref": secret_ref,
+                    "provider": provider,
+                    "user_email": normalized_email,
+                    "fallback": "integrations_vault",
                 }
             logger.warning(
                 "FuzeKeys store_user_secret returned HTTP %s; falling back to integrations_vault",
@@ -171,6 +219,7 @@ class FuzeKeysResolver:
         return {
             "stored_in_fuzekeys": False,
             "secret_ref": secret_ref,
+            "provider": provider,
             "user_email": normalized_email,
             "fallback": "integrations_vault",
         }
@@ -182,6 +231,7 @@ class FuzeKeysResolver:
         key_name: str,
         org_id: Optional[str] = None,
         secret_ref: Optional[str] = None,
+        delegation_token: Optional[str] = None,
     ) -> Optional[str]:
         """Resolve a user-scoped secret from FuzeKeys first, then integrations_store, then env."""
         _LAST_RESOLUTION_SOURCE.set(None)
@@ -190,18 +240,30 @@ class FuzeKeysResolver:
             if secret_ref
             else build_user_secret_ref(user_email, secret_name)
         )
+        effective_secret_name = (secret_name or "").strip() or target_ref.rsplit(
+            "/", 1
+        )[-1]
+        provider = _resolve_connector_provider(effective_secret_name)
         normalized_email = (user_email or "").strip().lower() or None
-        headers = self._build_headers(org_id=org_id, user_email=normalized_email)
+        headers = self._build_headers(
+            org_id=org_id,
+            user_email=normalized_email,
+            delegation_token=delegation_token,
+        )
 
         # 1. Query FuzeKeys cluster backend under the user identity
         try:
-            url = f"{self.base_url}/api/v1/secrets/{target_ref}"
+            url = f"{self.base_url}/api/v1/connectors/{provider}/credential"
             async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.get(url, headers=headers)
             if resp.status_code == 200:
                 data = resp.json()
                 if isinstance(data, dict):
-                    val = data.get("value") or data.get("secret") or data.get("data")
+                    cred_obj = data.get("credential")
+                    cred_val = (
+                        cred_obj.get("value") if isinstance(cred_obj, dict) else None
+                    )
+                    val = cred_val or data.get("value") or data.get("secret")
                     if val:
                         _LAST_RESOLUTION_SOURCE.set("fuzekeys")
                         logger.debug("Resolved user credential from FuzeKeys vault")

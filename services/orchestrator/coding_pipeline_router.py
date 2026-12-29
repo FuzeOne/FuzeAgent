@@ -626,6 +626,7 @@ async def _resolve_coding_credentials(
     organization_id: str,
     user_email: Optional[str] = None,
     fuzekeys_secret_ref: Optional[str] = None,
+    delegation_token: Optional[str] = None,
 ) -> Dict[str, str]:
     """Resolve GitHub + Claude credentials from FuzeKeys, integrations_store, and env fallbacks."""
     github_token = ""
@@ -645,6 +646,7 @@ async def _resolve_coding_credentials(
                 key_name="CLAUDE_CODE_OAUTH_TOKEN",
                 org_id=organization_id,
                 secret_ref=explicit_ref,
+                delegation_token=delegation_token,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -952,15 +954,20 @@ async def _execute_in_orchestrator_worker(
 
 
 @router.post("/runs")
-async def create_coding_run(req: CodingRunCreateRequest) -> Dict[str, Any]:
+async def create_coding_run(
+    req: CodingRunCreateRequest,
+    x_fuze_delegation: Optional[str] = Header(default=None, alias="X-Fuze-Delegation"),
+) -> Dict[str, Any]:
     """Launch a new autonomous Claude SDK coding + GitHub PR run."""
     org_id = req.organization_id or DEFAULT_ORG_ID
     effective_user_email = (req.user_email or "").strip().lower() or None
     effective_secret_ref = (req.fuzekeys_secret_ref or "").strip() or None
+    delegation = x_fuze_delegation if isinstance(x_fuze_delegation, str) else None
     creds = await _resolve_coding_credentials(
         org_id,
         user_email=effective_user_email,
         fuzekeys_secret_ref=effective_secret_ref,
+        delegation_token=delegation,
     )
     if not effective_secret_ref and effective_user_email:
         effective_secret_ref = build_user_secret_ref(
@@ -1197,6 +1204,7 @@ async def cancel_coding_run(run_id: str) -> Dict[str, Any]:
 async def retry_coding_run(
     run_id: str,
     overrides: Optional[CodingRunRetryRequest] = None,
+    x_fuze_delegation: Optional[str] = Header(default=None, alias="X-Fuze-Delegation"),
 ) -> Dict[str, Any]:
     """Clone and relaunch an existing autonomous coding run on a fresh branch."""
     existing = await _get_run(run_id)
@@ -1225,7 +1233,8 @@ async def retry_coding_run(
         fuzekeys_secret_ref=existing.get("fuzekeys_secret_ref"),
     )
 
-    new_run = await create_coding_run(retry_req)
+    delegation = x_fuze_delegation if isinstance(x_fuze_delegation, str) else None
+    new_run = await create_coding_run(retry_req, x_fuze_delegation=delegation)
     new_run_id = str(new_run.get("id") or "")
     if new_run_id:
         await _apply_run_update(
