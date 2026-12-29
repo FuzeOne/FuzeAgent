@@ -2,6 +2,7 @@ import './index.css';
 import './fuzeagent-ui/studio.css';
 import reactFlowStyles from '@xyflow/react/dist/style.css?inline';
 import studioStyles from './fuzeagent-ui/studio.css?inline';
+import skillBuilderStyles from './fuzeagent-ui/skillBuilder.css?inline';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Network,
@@ -200,7 +201,7 @@ function FuzeAgentDashboard() {
     if (!isEmbedded) return;
     const style = document.createElement('style');
     style.dataset.fuzeagentStyles = 'embedded';
-    style.textContent = `${reactFlowStyles}\n${studioStyles}`;
+    style.textContent = `${reactFlowStyles}\n${studioStyles}\n${skillBuilderStyles}`;
     document.head.appendChild(style);
     return () => style.remove();
   }, [isEmbedded]);
