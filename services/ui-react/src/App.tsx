@@ -510,7 +510,7 @@ function FuzeAgentDashboard() {
 
   const currentMeta = NAV_META[activeSection];
 
-  const navGroups: Array<{
+  const allNavGroups: Array<{
     label: string;
     items: Array<{
       id: StudioNavSection;
@@ -588,7 +588,9 @@ function FuzeAgentDashboard() {
         },
       ],
     },
-  ].map(group => ({ ...group, items: group.items.filter(item => sectionIsEnabled(item.id)) }))
+  ];
+
+  const navGroups = allNavGroups.map(group => ({ ...group, items: group.items.filter(item => sectionIsEnabled(item.id)) }))
     .filter(group => group.items.length > 0);
 
   const legacyAgentsForTasks = useMemo<Agent[]>(() => {

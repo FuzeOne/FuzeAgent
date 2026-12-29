@@ -21,7 +21,7 @@ export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   agents: StudioAgent[];
-  isSectionEnabled: (section: StudioNavSection) => boolean;
+  isSectionEnabled?: (section: StudioNavSection) => boolean;
   onNavigate: (section: StudioNavSection) => void;
   onChatWithAgent: (agentId: string) => void;
   onChatWithOrchestrator: () => void;
@@ -199,7 +199,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     ];
 
     return [...navItems, ...agentItems, ...extra].filter(
-      (action) => !action.section || isSectionEnabled(action.section)
+      (action) => !action.section || !isSectionEnabled || isSectionEnabled(action.section)
     );
   }, [agents, isSectionEnabled, onNavigate, onChatWithAgent, onChatWithOrchestrator, onConfigureAgentEnv, onCreateAgent]);
 
