@@ -110,8 +110,8 @@
   .mkp-search input { min-width: calc(100% - 45px); }
   .mkp-search button { width: 100%; }
   .mkp-modal { padding: 17px; }
-  .mkp-modal-actions { display: grid; grid-template-columns: 1fr; }
-  .mkp-detail-actions { grid-template-columns: 1fr; }
+  .mkp-modal-actions, .mkp-detail-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .mkp-modal-actions > button, .mkp-detail-actions > button { width: 100%; min-height: 42px; }
   .mkp-detail-list, .mkp-detail-block { grid-template-columns: 1fr; gap: 4px; }
   .mkp-detail-list dd, .mkp-detail-block strong, .mkp-detail-block code { margin-bottom: 5px; }
 }

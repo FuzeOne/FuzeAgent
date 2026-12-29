@@ -65,18 +65,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
           maxWidth: typeof maxWidth === 'number' ? `${maxWidth}px` : maxWidth,
         }}
       >
-        <header
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'space-between',
-            gap: 12,
-            padding: '18px 20px',
-            borderBottom: '1px solid var(--fa-border)',
-            background: 'var(--fa-bg-surface)',
-            flexShrink: 0,
-          }}
-        >
+        <header className="fa-drawer-header">
           <div style={{ minWidth: 0, flex: 1 }}>
             <div
               style={{
@@ -128,29 +117,12 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
           </div>
         </header>
 
-        <div
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            padding: 20,
-          }}
-        >
+        <div className="fa-drawer-body">
           {children}
         </div>
 
         {footer && (
-          <footer
-            style={{
-              padding: '14px 20px',
-              borderTop: '1px solid var(--fa-border)',
-              background: 'var(--fa-bg-surface)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'flex-end',
-              gap: 10,
-              flexShrink: 0,
-            }}
-          >
+          <footer className="fa-drawer-footer">
             {footer}
           </footer>
         )}

@@ -242,6 +242,68 @@
   max-width: none;
 }
 
+/* ---------- Shared modal and form layout ---------- */
+.fa-modal-backdrop {
+  padding: 20px !important;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.fa-modal-dialog {
+  width: min(100%, var(--fa-modal-max-width, 720px));
+  min-width: 0;
+  max-height: min(90vh, 900px) !important;
+  max-height: min(90dvh, 900px) !important;
+  overflow: hidden;
+}
+
+.fa-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--fa-border);
+  flex-shrink: 0;
+}
+
+.fa-modal-body {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 20px;
+  overscroll-behavior: contain;
+}
+
+.fa-modal-body form {
+  min-width: 0;
+}
+
+.fa-modal-body form > div[style*='grid-template-columns'] > *,
+.fa-drawer-body form > div[style*='grid-template-columns'] > * {
+  min-width: 0;
+}
+
+.fa-modal-body input:not([type='checkbox']):not([type='radio']),
+.fa-modal-body select,
+.fa-modal-body textarea {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.fa-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--fa-border);
+  background: var(--fa-bg-elevated);
+  flex-shrink: 0;
+}
+
 /* ---------- Mobile Studio Chat ---------- */
 .fa-chat-mobile-only,
 .fa-chat-mobile-backdrop {
@@ -298,6 +360,79 @@
 
   .fa-content.flush {
     padding: 8px 10px;
+  }
+
+  .fa-modal-backdrop {
+    align-items: flex-end !important;
+    justify-content: center !important;
+    padding: 8px 8px max(8px, env(safe-area-inset-bottom)) !important;
+  }
+
+  .fa-modal-dialog {
+    width: 100% !important;
+    max-width: none !important;
+    max-height: min(92vh, 900px) !important;
+    max-height: min(92dvh, 900px) !important;
+    border-radius: 16px !important;
+  }
+
+  .fa-modal-header {
+    padding: 14px 14px 12px;
+  }
+
+  .fa-modal-body {
+    padding: 14px;
+  }
+
+  .fa-modal-body input:not([type='checkbox']):not([type='radio']),
+  .fa-modal-body select,
+  .fa-drawer-body input:not([type='checkbox']):not([type='radio']),
+  .fa-drawer-body select {
+    min-height: 42px;
+  }
+
+  .fa-modal-footer {
+    flex-wrap: wrap;
+    padding: 12px 14px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .fa-modal-body form > div[style*='grid-template-columns'] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .fa-modal-footer > button {
+    min-height: 42px;
+  }
+
+  .fa-drawer-backdrop {
+    justify-content: center;
+  }
+
+  .fa-drawer {
+    width: 100%;
+    max-width: none !important;
+    border-left: 0;
+  }
+
+  .fa-drawer-header {
+    padding: 14px;
+  }
+
+  .fa-drawer-body {
+    padding: 14px;
+  }
+
+  .fa-drawer-body form > div[style*='grid-template-columns'] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .fa-drawer-footer {
+    flex-wrap: wrap;
+    padding: 12px 14px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .fa-drawer-footer > button {
+    min-height: 42px;
   }
 
   .fa-topbar {
@@ -437,6 +572,19 @@
 }
 
 @media (max-width: 420px) {
+  .fa-modal-footer,
+  .fa-drawer-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fa-modal-footer > button,
+  .fa-drawer-footer > button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 420px) {
   .fa-chat-studio header {
     gap: 8px !important;
     padding-inline: 10px !important;
@@ -495,6 +643,144 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
+}
+
+/* ---------- Agent Fleet phone layout ---------- */
+@media (max-width: 768px) {
+  .fa-agents-grid-view {
+    gap: 14px !important;
+  }
+
+  .fa-grid-cards,
+  .fa-grid-cards-lg {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .fa-agent-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .fa-agent-kpis > .fa-card {
+    min-width: 0;
+    padding: 13px !important;
+  }
+
+  .fa-agent-filter-card {
+    padding: 12px !important;
+  }
+
+  .fa-agent-filter-row {
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+
+  .fa-agent-search-wrap {
+    flex: 0 0 auto !important;
+    width: 100%;
+    max-width: none !important;
+    min-width: 0 !important;
+  }
+
+  .fa-agent-controls {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px !important;
+  }
+
+  .fa-agent-status-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .fa-agent-status-tabs .fa-tab {
+    min-width: 0;
+    gap: 4px;
+    padding: 8px 4px !important;
+    white-space: normal;
+  }
+
+  .fa-agent-deploy {
+    width: 100%;
+    min-height: 42px;
+  }
+
+  .fa-agent-squad-row {
+    align-items: stretch !important;
+    flex-direction: column;
+  }
+
+  .fa-agent-squad-list {
+    width: 100%;
+  }
+
+  .fa-agent-squad-list .fa-chip {
+    min-height: 36px;
+  }
+
+  .fa-agent-reset {
+    align-self: stretch;
+    min-height: 40px;
+  }
+
+  .fa-grid-cards-lg > .fa-card > div:nth-child(2) {
+    padding: 14px 12px 12px !important;
+  }
+
+  .fa-agent-card-header {
+    flex-wrap: wrap;
+    align-items: center !important;
+  }
+
+  .fa-agent-card-identity {
+    flex: 1 1 180px;
+  }
+
+  .fa-agent-card-identity h3,
+  .fa-agent-card-identity .fa-mono {
+    overflow-wrap: anywhere;
+  }
+
+  .fa-agent-human-pair {
+    flex-wrap: wrap;
+    align-items: flex-start !important;
+    justify-content: flex-start !important;
+  }
+
+  .fa-agent-human-pair > :last-child {
+    margin-left: auto;
+  }
+
+  .fa-agent-telemetry {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .fa-agent-card-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px !important;
+    padding: 10px 12px !important;
+  }
+
+  .fa-agent-card-actions > button {
+    min-width: 0;
+    min-height: 42px;
+    justify-content: center;
+    padding-inline: 8px !important;
+    white-space: normal;
+  }
+
+  .fa-agent-card-actions > button:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 360px) {
+  .fa-agent-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------- Buttons & Inputs ---------- */
@@ -749,6 +1035,44 @@
   flex-direction: column;
   overflow: hidden;
   animation: faSlideIn 0.2s ease-out;
+}
+
+.fa-drawer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--fa-border);
+  background: var(--fa-bg-surface);
+  flex-shrink: 0;
+}
+
+.fa-drawer-body {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 20px;
+  overscroll-behavior: contain;
+}
+
+.fa-drawer-body input:not([type='checkbox']):not([type='radio']),
+.fa-drawer-body select,
+.fa-drawer-body textarea {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.fa-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--fa-border);
+  background: var(--fa-bg-surface);
+  flex-shrink: 0;
 }
 
 @keyframes faSlideIn {
