@@ -5,6 +5,7 @@ import type { AgentTemplate, CreateAgentFromTemplate, CreateCustomAgent, Team } 
 import { templateRegistry } from '../services/templateRegistry';
 import type { AgentBlueprintTemplate } from '../services/templateRegistry';
 import { Button, Badge } from '../design-system';
+import './CreateAgentModal.css';
 
 interface CreateAgentModalProps {
   templates: AgentTemplate[];
@@ -187,7 +188,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
 
   return (
     <div 
-      className="modal-overlay"
+      className="modal-overlay create-agent-modal-overlay"
       style={{
         position: 'fixed',
         top: 0,
@@ -207,7 +208,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
       }}
     >
       <div 
-        className="modal-dialog panel"
+        className="modal-dialog panel create-agent-modal-dialog"
         style={{
           width: '100%',
           maxWidth: '960px',
@@ -224,7 +225,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
       >
         {/* Modal Header */}
         <div 
-          className="p-5 border-b flex items-center justify-between"
+          className="p-5 border-b flex items-center justify-between create-agent-modal-header"
           style={{
             backgroundColor: 'var(--bg-secondary, #0b0e15)',
             borderColor: 'var(--border-color, #232c3d)',
@@ -261,16 +262,16 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
 
         {/* Tab Switcher */}
         <div 
-          className="px-6 pt-3 border-b flex items-center justify-between"
+          className="px-6 pt-3 border-b flex items-center justify-between create-agent-modal-tabs"
           style={{
             backgroundColor: 'var(--bg-tertiary, #141a26)',
             borderColor: 'var(--border-color, #232c3d)',
           }}
         >
-          <div className="flex space-x-2">
+          <div className="flex space-x-2 create-agent-modal-tab-list">
             <button
               onClick={() => setActiveTab('blueprint')}
-              className={`pb-3 px-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all ${
+              className={`pb-3 px-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all create-agent-modal-tab ${
                 activeTab === 'blueprint'
                   ? 'border-indigo-500 text-indigo-400'
                   : 'border-transparent opacity-60 hover:opacity-100 text-[var(--text-secondary)]'
@@ -285,7 +286,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
 
             <button
               onClick={() => setActiveTab('custom')}
-              className={`pb-3 px-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all ${
+              className={`pb-3 px-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all create-agent-modal-tab ${
                 activeTab === 'custom'
                   ? 'border-indigo-500 text-indigo-400'
                   : 'border-transparent opacity-60 hover:opacity-100 text-[var(--text-secondary)]'
@@ -302,7 +303,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                 onClose();
                 onOpenTemplatesHub();
               }}
-              className="text-xs pb-3 flex items-center gap-1 text-indigo-400 hover:underline"
+              className="text-xs pb-3 flex items-center gap-1 text-indigo-400 hover:underline create-agent-modal-manage"
             >
               <span>Manage & Create Blueprints</span>
               <span>→</span>
@@ -311,7 +312,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-6 create-agent-modal-body">
           {error && (
             <div className="mb-4 p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs flex items-center justify-between">
               <span>{error}</span>
@@ -322,6 +323,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
           {/* TAB 1: FROM AGENT BLUEPRINT */}
           {activeTab === 'blueprint' && (
             <div 
+              className="create-agent-blueprint-layout"
               style={{
                 display: 'grid',
                 gridTemplateColumns: 'minmax(300px, 1fr) minmax(340px, 1fr)',
@@ -432,19 +434,19 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                         Selected Blueprint Specifications
                       </span>
                       <div className="p-3 rounded-lg border mt-1 space-y-1.5" style={{ backgroundColor: 'var(--bg-quaternary)', borderColor: 'var(--border-color)' }}>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between create-agent-spec-row">
                           <span className="font-semibold text-slate-300">Foundation Image:</span>
                           <span className="font-mono text-indigo-300">{selectedBlueprint.imageTemplateName || selectedBlueprint.imageTemplateId}</span>
                         </div>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between create-agent-spec-row">
                           <span className="font-semibold text-slate-300">Network Isolation:</span>
                           <span className="capitalize text-emerald-300">{selectedBlueprint.networkPolicy.replace('-', ' ')}</span>
                         </div>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between create-agent-spec-row">
                           <span className="font-semibold text-slate-300">Attached Brains:</span>
                           <span>{selectedBlueprint.brains.length} Knowledge Collections</span>
                         </div>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between create-agent-spec-row">
                           <span className="font-semibold text-slate-300">Connectors:</span>
                           <span>{selectedBlueprint.connectors.length > 0 ? selectedBlueprint.connectors.map(c => c.name).join(', ') : 'None'}</span>
                         </div>
@@ -510,7 +512,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
           {/* TAB 2: CUSTOM FROM FOUNDATION IMAGE */}
           {activeTab === 'custom' && (
             <form onSubmit={handleCustomSubmit} className="space-y-4 text-xs max-w-xl mx-auto">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-4 create-agent-custom-name-row">
                 <div>
                   <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Agent Name *</label>
                   <input

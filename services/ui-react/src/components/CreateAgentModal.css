@@ -1,0 +1,172 @@
+.create-agent-modal-dialog {
+  min-width: 0;
+}
+
+.create-agent-modal-header > div:first-child {
+  min-width: 0;
+}
+
+.create-agent-modal-tabs {
+  gap: 16px;
+  min-width: 0;
+}
+
+.create-agent-modal-tab-list {
+  min-width: 0;
+}
+
+.create-agent-modal-tab {
+  min-width: 0;
+}
+
+.create-agent-modal-manage {
+  flex: 0 0 auto;
+  text-align: right;
+}
+
+.create-agent-modal-body {
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.create-agent-blueprint-layout {
+  min-width: 0;
+}
+
+.create-agent-blueprint-layout > * {
+  min-width: 0;
+}
+
+.create-agent-spec-row > :last-child {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.create-agent-modal-body input,
+.create-agent-modal-body select,
+.create-agent-modal-body textarea {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+@media (max-width: 768px) {
+  .modal-overlay.create-agent-modal-overlay {
+    align-items: flex-end !important;
+    justify-content: center !important;
+    width: 100% !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    padding: 8px 8px max(8px, env(safe-area-inset-bottom)) !important;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
+  }
+
+  .modal-dialog.create-agent-modal-dialog {
+    width: 100% !important;
+    max-width: none !important;
+    max-height: min(92vh, 900px) !important;
+    max-height: min(92dvh, 900px) !important;
+    border-radius: 16px !important;
+  }
+
+  .create-agent-modal-header {
+    align-items: flex-start !important;
+    gap: 10px;
+    padding: 14px !important;
+  }
+
+  .create-agent-modal-header > div:first-child {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .create-agent-modal-header p {
+    line-height: 1.4;
+  }
+
+  .create-agent-modal-header > button {
+    flex: 0 0 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .create-agent-modal-tabs {
+    align-items: stretch !important;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px 0 !important;
+  }
+
+  .create-agent-modal-tab-list {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .create-agent-modal-tab {
+    width: 100%;
+    min-height: 42px;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    padding: 9px 10px !important;
+    border-bottom-width: 0 !important;
+    border-left: 2px solid transparent;
+    text-align: left;
+  }
+
+  .create-agent-modal-tab.border-indigo-500 {
+    border-left-color: var(--accent-color, #6e5cff);
+  }
+
+  .create-agent-modal-manage {
+    width: 100%;
+    min-height: 40px;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 4px 2px 8px;
+    text-align: left;
+  }
+
+  .create-agent-modal-body {
+    padding: 14px !important;
+  }
+
+  .create-agent-blueprint-layout {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 14px !important;
+  }
+
+  .create-agent-blueprint-layout > :first-child > div:nth-child(3) {
+    max-height: 240px;
+  }
+
+  .create-agent-spec-row {
+    align-items: flex-start !important;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .create-agent-spec-row > :last-child {
+    text-align: left;
+  }
+
+  .create-agent-custom-name-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 12px !important;
+  }
+
+  .create-agent-modal-body input:not([type='checkbox']):not([type='radio']),
+  .create-agent-modal-body select {
+    min-height: 42px;
+  }
+
+  .create-agent-modal-body textarea {
+    min-height: 76px;
+  }
+
+  .create-agent-modal-body button[type='submit'] {
+    min-height: 44px;
+  }
+}
