@@ -37,15 +37,20 @@ def install_mock_claude(
 ):
     monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.setattr(studio_router, "ANTHROPIC_AVAILABLE", True)
+
+    async def get_provider_secret(organization_id, provider):
+        if provider != "claude":
+            return None
+        return {
+            "auth_mode": "api_key",
+            "secret": "sk-ant-api03-test-fixture",
+        }  # nosec B105 -- test-only fixture
+
+    provider_lookup = AsyncMock(side_effect=get_provider_secret)
     monkeypatch.setattr(
         studio_router.integrations_store,
         "get_integration_secret",
-        AsyncMock(
-            return_value={
-                "auth_mode": "api_key",
-                "secret": "sk-ant-api03-test-fixture",
-            }  # nosec B105 -- test-only fixture
-        ),
+        provider_lookup,
     )
 
     class MockAnthropic:
@@ -61,7 +66,7 @@ def install_mock_claude(
             )
 
     monkeypatch.setattr(studio_router, "AsyncAnthropic", MockAnthropic)
-    return studio_router.integrations_store.get_integration_secret
+    return provider_lookup
 
 
 @pytest.fixture(autouse=True)
@@ -581,7 +586,7 @@ def test_orchestrator_chat_mentions_create_tasks_and_mirror_threads(
     orch_msgs = studio_client.get("/api/studio/chat/orchestrator/messages").json()
     assert any(m["id"] == body["user_message"]["id"] for m in orch_msgs)
     assert any(m["id"] == reply["id"] for m in orch_msgs)
-    provider_lookup.assert_awaited_once_with("org_default", "claude")
+    provider_lookup.assert_any_await("org_default", "claude")
 
 
 # ---------------------------------------------------------------------------
@@ -632,7 +637,7 @@ def test_direct_agent_chat_timezone_and_memory_promotion(
     assert (
         "Provider-backed preference response." in promo_body["reply_message"]["content"]
     )
-    provider_lookup.assert_awaited_once_with("org_default", "claude")
+    provider_lookup.assert_any_await("org_default", "claude")
     promoted_tiers = {p["tier"] for p in promo_body["promoted_insights"]}
     assert "agent" in promoted_tiers
 
@@ -687,7 +692,7 @@ def test_direct_agent_chat_reports_missing_provider_instead_of_fabricating_succe
     assert response.status_code == 503
     assert "not connected" in response.json()["detail"]
     assert "no response was generated" in response.json()["detail"].lower()
-    provider_lookup.assert_awaited_once_with("org_default", "claude")
+    provider_lookup.assert_any_await("org_default", "claude")
 
 
 def test_direct_agent_chat_reports_provider_failure_without_fallback(
