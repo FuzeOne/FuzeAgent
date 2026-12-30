@@ -44,18 +44,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Runs on a HOSTED runner and always reports. Split out from the maintainer for the
-  # same reason as a2a-maintain.yml's preflight: a job on a self-hosted pool that is
-  # not serving QUEUES FOREVER with no red X, no log and no timeout — measured
-  # 2026-08-23, 175 jobs queued on `fuzesdlc` with zero running for 36 hours
-  # (FuzeInfra#623). A misconfiguration that produces no signal at all is worse than
-  # one that produces a red, so the check that must never be silent runs where it
-  # cannot be silenced. Since the llm-endpoint fallback landed, the maintainer job
-  # below no longer NEEDS in-cluster reachability either, so this split is now purely
-  # about signal placement, not runner placement.
+  # Both jobs use the organization's in-cluster ARC scale set. The hosted runner
+  # cannot resolve `litellm.fuzeinfra.svc.cluster.local`, so it fell back to a
+  # vendor key even when the org-wide LiteLLM virtual key was configured. The
+  # `high-priority-runner` group includes FuzeAgent and gives these jobs the
+  # cluster network path to LiteLLM.
   preflight:
     name: mcp-maintain preflight
-    runs-on: ubuntu-latest
+    runs-on: high-priority-runner
     timeout-minutes: 5
     outputs:
       declared: ${{ steps.check.outputs.declared }}
@@ -111,7 +107,7 @@ jobs:
     if: >-
       needs.preflight.outputs.declared == 'true' &&
       !startsWith(github.event.pull_request.head.ref, 'mcp-maintain/')
-    runs-on: ubuntu-latest
+    runs-on: high-priority-runner
     steps:
       - name: Checkout PR head (writable, same-repo only)
         # Pinned to a full commit SHA, not a mutable tag: a tag can be silently
