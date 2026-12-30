@@ -268,6 +268,41 @@ def test_openrouter_free_chat_uses_fixed_router_and_history(monkeypatch):
     assert kwargs["headers"]["Authorization"] == f"Bearer {SAMPLE_OPENROUTER_KEY}"
 
 
+def test_openrouter_free_router_is_used_for_orchestrator_chat(monkeypatch):
+    import studio_router
+
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(
+        integrations_store,
+        "get_integration_secret",
+        AsyncMock(
+            return_value={"secret": SAMPLE_OPENROUTER_KEY, "auth_mode": "api_key"}
+        ),
+    )
+    provider_ctx, provider_client = _make_mock_httpx_client(
+        post_side_effect=lambda *_args, **_kwargs: _mock_response(
+            200,
+            {"choices": [{"message": {"content": "Orchestrator reply."}}]},
+        )
+    )
+    with patch("studio_router.httpx.AsyncClient", return_value=provider_ctx):
+        answer = asyncio.run(
+            studio_router._maybe_anthropic_completion(
+                "org_default",
+                {"id": "orchestrator", "humanName": "Orchestrator"},
+                "How are you?",
+                "Useful context",
+                "be concise",
+            )
+        )
+    assert answer == "Orchestrator reply."
+    args, kwargs = provider_client.post.await_args
+    assert kwargs["json"]["model"] == "openrouter/free"
+    system_prompt = kwargs["json"]["messages"][0]["content"]
+    assert "Useful context" in system_prompt
+    assert "be concise" in system_prompt
+
+
 def test_openrouter_free_chat_maps_rate_limit_to_service_unavailable():
     import studio_router
 
