@@ -5,7 +5,16 @@ import type { AgentTemplate, CreateAgentFromTemplate, CreateCustomAgent, Team } 
 import { templateRegistry } from '../services/templateRegistry';
 import type { AgentBlueprintTemplate } from '../services/templateRegistry';
 import { Button, Badge } from '../design-system';
-import './CreateAgentModal.css';
+import modalStyles from './CreateAgentModal.css?inline';
+
+const modalStyleId = 'fuzeagent-create-agent-modal-styles';
+if (typeof document !== 'undefined' && !document.getElementById(modalStyleId)) {
+  const style = document.createElement('style');
+  style.id = modalStyleId;
+  style.dataset.fuzeagentStyles = 'create-agent-modal';
+  style.textContent = modalStyles;
+  document.head.appendChild(style);
+}
 
 interface CreateAgentModalProps {
   templates: AgentTemplate[];
