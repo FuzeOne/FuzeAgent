@@ -1758,6 +1758,35 @@ async def _plain_agent_chat_context(
     return organization_id, f"plain-agent:{user.id}:{agent_id}"
 
 
+async def _plain_agent_chat_agent(
+    agent_id: str, organization_id: str, requested_organization_id: str
+) -> Optional[Dict[str, Any]]:
+    """Resolve the chat persona without crossing tenant-owned agent records.
+
+    The embedded dashboard starts in ``org_default`` before an organization is
+    selected. In that mode the UI lists the shared seeded Studio agents, while
+    chat history is still stored in the authenticated user's tenant. Resolve
+    those default personas from their source org, but keep all conversation
+    storage scoped to the resolved tenant.
+    """
+    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    if (
+        not agent
+        and requested_organization_id == studio_store.DEFAULT_ORG_ID
+        and organization_id != studio_store.DEFAULT_ORG_ID
+    ):
+        agent = await studio_store.get_agent(
+            agent_id, organization_id=studio_store.DEFAULT_ORG_ID
+        )
+    if not agent and agent_id == "orchestrator":
+        return {
+            "id": "orchestrator",
+            "humanName": "FuzeAgent",
+            "roleTitle": "Assistant",
+        }
+    return agent
+
+
 @router.get("/agent-chat/{agent_id}/messages", summary="List Plain Agent Chat Messages")
 async def list_plain_agent_chat_messages(
     request: Request,
@@ -1767,13 +1796,9 @@ async def list_plain_agent_chat_messages(
     organization_id, thread_id = await _plain_agent_chat_context(
         request, agent_id, organization_id
     )
-    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
-    if not agent and agent_id == "orchestrator":
-        agent = {
-            "id": "orchestrator",
-            "humanName": "FuzeAgent",
-            "roleTitle": "Assistant",
-        }
+    agent = await _plain_agent_chat_agent(
+        agent_id, organization_id, requested_organization_id
+    )
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found.")
     messages = await studio_store.list_chat_messages(
@@ -1856,19 +1881,29 @@ async def send_plain_agent_chat_message(
     organization_id, thread_id = await _plain_agent_chat_context(
         request, agent_id, req.organization_id
     )
-    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
-    if not agent and agent_id == "orchestrator":
-        agent = {
-            "id": "orchestrator",
-            "humanName": "FuzeAgent",
-            "roleTitle": "Assistant",
-        }
+    agent = await _plain_agent_chat_agent(
+        agent_id, organization_id, req.organization_id
+    )
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found.")
 
     content = req.content.strip()
     if not content:
         raise HTTPException(status_code=422, detail="Message cannot be blank.")
+    stored_messages = await studio_store.list_chat_messages(
+        thread_id=thread_id,
+        organization_id=organization_id,
+    )
+    history = [
+        {"role": message.get("role"), "content": str(message.get("content") or "")}
+        for message in stored_messages
+        if message.get("role") in {"user", "assistant"} and message.get("content")
+    ]
+    history.append({"role": "user", "content": content})
+    history = history[-24:]
+    while history and history[0]["role"] != "user":
+        history.pop(0)
+    answer = await _plain_agent_model_completion(organization_id, agent, history)
     user_message = await studio_store.append_chat_message(
         thread_id=thread_id,
         organization_id=organization_id,
@@ -1879,19 +1914,6 @@ async def send_plain_agent_chat_message(
             "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
         },
     )
-    stored_messages = await studio_store.list_chat_messages(
-        thread_id=thread_id,
-        organization_id=organization_id,
-    )
-    history = [
-        {"role": message.get("role"), "content": str(message.get("content") or "")}
-        for message in stored_messages
-        if message.get("role") in {"user", "assistant"} and message.get("content")
-    ]
-    history = history[-24:]
-    while history and history[0]["role"] != "user":
-        history.pop(0)
-    answer = await _plain_agent_model_completion(organization_id, agent, history)
     reply_message = await studio_store.append_chat_message(
         thread_id=thread_id,
         organization_id=organization_id,
