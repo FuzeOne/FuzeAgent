@@ -4,6 +4,14 @@ import { studioApi } from '../services/studioApi';
 import type { StudioChatMessage } from '../services/studioApi';
 import type { StudioAgent } from '../fuzeagent-ui/studioTypes';
 
+function chatErrorMessage(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object' && 'response' in error) {
+    const response = (error as { response?: { data?: { detail?: unknown } } }).response;
+    if (typeof response?.data?.detail === 'string') return response.data.detail;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 export interface AgentChatPanelProps {
   agent: Pick<StudioAgent, 'id' | 'humanName' | 'roleTitle'> | null;
   organizationId: string;
@@ -30,7 +38,7 @@ export default function AgentChatPanel({ agent, organizationId, onClose }: Agent
       if (requestId === requestRef.current) setMessages(nextMessages);
     } catch (err) {
       if (requestId === requestRef.current) {
-        setError(err instanceof Error ? err.message : 'Could not load this conversation.');
+        setError(chatErrorMessage(err, 'Could not load this conversation.'));
       }
     } finally {
       if (requestId === requestRef.current) setLoading(false);
@@ -59,10 +67,9 @@ export default function AgentChatPanel({ agent, organizationId, onClose }: Agent
       await loadMessages();
     } catch (err) {
       setDraft(content);
-      // The backend stores the user message before requesting a model reply.
-      // Refresh so a provider error does not hide that persisted message.
+      // Restore the draft and refresh in case another tab changed the thread.
       await loadMessages();
-      setError(err instanceof Error ? err.message : 'The message could not be sent.');
+      setError(chatErrorMessage(err, 'The message could not be sent.'));
     } finally {
       setSending(false);
     }
