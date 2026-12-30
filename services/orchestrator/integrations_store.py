@@ -46,9 +46,6 @@ SUPPORTED_PROVIDERS = ("github", "claude")
 
 _DB_COOLDOWN_SECONDS = 30.0
 _OAUTH_STATE_TTL_SECONDS = 600.0
-_DEV_FALLBACK_KEY_SEED = (
-    "fuzeagent-dev-ephemeral-key"  # nosec B105 -- dev-only fallback seed
-)
 _SENSITIVE_META_KEYS = frozenset(
     {
         "secret",
@@ -170,12 +167,19 @@ def _validate_provider(provider: str) -> str:
 
 
 def _derive_fernet_key() -> bytes:
-    seed = (
-        os.getenv("ENCRYPTION_KEY")
-        or os.getenv("FUZE_ENCRYPTION_KEY")
-        or os.getenv("JWT_SECRET")
-        or _DEV_FALLBACK_KEY_SEED
+    seed = next(
+        (
+            value
+            for value in (
+                os.getenv("ENCRYPTION_KEY"),
+                os.getenv("FUZE_ENCRYPTION_KEY"),
+            )
+            if value and value.strip()
+        ),
+        None,
     )
+    if seed is None:
+        raise RuntimeError("Integration secret encryption key is not configured")
     digest = hashlib.sha256(seed.encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest)
 
