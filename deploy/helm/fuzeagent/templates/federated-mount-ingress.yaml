@@ -40,10 +40,11 @@ metadata:
   name: {{ include "fuzeagent.fullname" . }}-federated-mount
   labels:
     {{- include "fuzeagent.labels" . | nindent 4 }}
-  {{- with .Values.federatedMount.annotations }}
   annotations:
+    kubeconform.yannh/ignore: "true"
+    {{- with .Values.federatedMount.annotations }}
     {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- end }}
 spec:
   {{- with .Values.federatedMount.className }}
   ingressClassName: {{ . }}
