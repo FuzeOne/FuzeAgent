@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_ORG_ID = "org_default"
 DEFAULT_PUBLIC_BASE_URL = "https://app.fuzefront.com/apps/fuzeagent"
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-20250514"
-SUPPORTED_PROVIDERS = ("github", "claude")
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+SUPPORTED_PROVIDERS = ("github", "claude", "openrouter")
 
 _DB_COOLDOWN_SECONDS = 30.0
 _OAUTH_STATE_TTL_SECONDS = 600.0
@@ -214,6 +215,7 @@ def mask_secret(value: str) -> str:
         "ghu_",
         "ghs_",
         "ghr_",
+        "sk-or-",
     ):
         if raw.startswith(prefix) and len(raw) > len(prefix) + 4:
             return f"{prefix}...{raw[-4:]}"
@@ -383,6 +385,19 @@ def _get_cluster_env_fallback(provider: str) -> Optional[Dict[str, Any]]:
                 "auth_mode": auth_mode,
                 "secret": api_key,
                 "metadata": {"model": default_model, "via": "cluster_env"},
+                "updated_at": None,
+                "source": "cluster_env",
+            }
+        return None
+
+    if provider == "openrouter":
+        api_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+        if api_key:
+            return {
+                "provider": "openrouter",
+                "auth_mode": "api_key",
+                "secret": api_key,
+                "metadata": {"model": DEFAULT_OPENROUTER_MODEL, "via": "cluster_env"},
                 "updated_at": None,
                 "source": "cluster_env",
             }
@@ -575,10 +590,11 @@ async def delete_integration(organization_id: str, provider: str) -> bool:
 async def get_all_integrations_status(
     organization_id: str = DEFAULT_ORG_ID,
 ) -> Dict[str, Any]:
-    """Return masked GitHub & Claude integration statuses plus OAuth configuration."""
+    """Return masked GitHub, Claude, and OpenRouter statuses plus OAuth configuration."""
     org_id = organization_id or DEFAULT_ORG_ID
     github_status = await get_integration_status(org_id, "github")
     claude_status = await get_integration_status(org_id, "claude")
+    openrouter_status = await get_integration_status(org_id, "openrouter")
 
     github_client_id = (os.getenv("GITHUB_OAUTH_CLIENT_ID") or "").strip() or None
     public_base_url = (
@@ -589,6 +605,7 @@ async def get_all_integrations_status(
         "organization_id": org_id,
         "github": github_status,
         "claude": claude_status,
+        "openrouter": openrouter_status,
         "oauth_config": {
             "github_oauth_configured": bool(github_client_id),
             "github_client_id": github_client_id,

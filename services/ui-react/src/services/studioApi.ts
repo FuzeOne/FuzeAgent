@@ -321,6 +321,7 @@ export interface IntegrationsStatusResponse {
   organization_id: string;
   github: IntegrationProviderStatus;
   claude: IntegrationProviderStatus;
+  openrouter?: IntegrationProviderStatus;
   oauth_config: {
     github_oauth_configured: boolean;
     github_client_id?: string | null;
@@ -1123,7 +1124,7 @@ export const studioApi = {
   },
 
   async disconnectIntegration(
-    provider: 'github' | 'claude',
+    provider: 'github' | 'claude' | 'openrouter',
     orgId = 'org_default'
   ): Promise<{ disconnected: boolean; provider: string }> {
     const res = await studioHttp.delete<{ disconnected?: boolean; provider?: string }>(

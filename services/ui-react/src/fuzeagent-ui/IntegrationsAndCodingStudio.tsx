@@ -438,6 +438,7 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
   // Derived states
   const githubConnected = Boolean(status?.github?.connected);
   const claudeConnected = Boolean(status?.claude?.connected);
+  const openrouterConnected = Boolean(status?.openrouter?.connected);
   const githubMeta = useMemo(() => getGitHubMeta(status?.github), [status?.github]);
   const claudeMeta = useMemo(() => getClaudeMeta(status?.claude), [status?.claude]);
   const hasActiveRuns = useMemo(
@@ -1972,6 +1973,96 @@ export const IntegrationsAndCodingStudio: React.FC<IntegrationsAndCodingStudioPr
               </button>
             </div>
           </form>
+        </section>
+
+        <section
+          className="fa-card fa-card-seam"
+          aria-label="OpenRouter Free Chat Provider"
+          style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  background: 'var(--fa-accent-soft)',
+                  border: '1px solid rgba(110, 92, 255, 0.35)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--fa-accent)',
+                  flexShrink: 0,
+                }}
+              >
+                <Sparkles size={18} />
+              </span>
+              <div>
+                <h2
+                  style={{
+                    margin: 0,
+                    fontSize: 15.5,
+                    fontWeight: 700,
+                    color: 'var(--fa-text-primary)',
+                  }}
+                >
+                  OpenRouter Free Chat
+                </h2>
+                <div style={{ fontSize: 12, color: 'var(--fa-text-secondary)', marginTop: 2 }}>
+                  Uses the free-model router for plain agent chat
+                </div>
+              </div>
+            </div>
+            <StatusBadge
+              status={openrouterConnected ? 'active' : 'offline'}
+              label={openrouterConnected ? 'Connected' : 'Not Configured'}
+              size="sm"
+            />
+          </div>
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: 10,
+              background: 'var(--fa-bg-elevated)',
+              border: '1px solid var(--fa-border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              fontSize: 12,
+              color: 'var(--fa-text-secondary)',
+              lineHeight: 1.45,
+            }}
+          >
+            {openrouterConnected ? (
+              <>
+                <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span className="fa-chip accent fa-mono">openrouter/free</span>
+                  {status?.openrouter?.masked_token && (
+                    <span className="fa-chip fa-mono">{status.openrouter.masked_token}</span>
+                  )}
+                  <span className="fa-chip">{formatSourceLabel(status?.openrouter?.source)}</span>
+                </div>
+                <span>
+                  Free endpoints can have capacity limits. Chat uses this route first and does not
+                  silently switch to a paid model.
+                </span>
+              </>
+            ) : (
+              <span>
+                Configure <code className="fa-mono">OPENROUTER_API_KEY</code> in the deployment
+                secret to enable free-model chat.
+              </span>
+            )}
+          </div>
         </section>
       </div>
 

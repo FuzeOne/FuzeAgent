@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Union
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -943,12 +944,59 @@ async def _maybe_anthropic_completion(
     rag_context: str,
     instructions: str = "",
 ) -> str:
-    """Generate a response with the organization's connected Anthropic API key."""
+    """Generate a response through the configured free or Claude chat provider."""
     if os.getenv("TESTING") == "1":
         raise HTTPException(
             status_code=503, detail="Provider calls are disabled in test mode."
         )
-    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None or integrations_store is None:
+    if integrations_store is None:
+        raise HTTPException(
+            status_code=503, detail="Chat provider configuration is unavailable."
+        )
+
+    try:
+        openrouter_credential = await integrations_store.get_integration_secret(
+            organization_id, "openrouter"
+        )
+    except Exception as exc:
+        logger.warning(
+            "Claude/OpenRouter integration lookup failed (%s)", type(exc).__name__
+        )
+        raise HTTPException(
+            status_code=503, detail="Chat provider configuration could not be loaded."
+        ) from exc
+
+    openrouter_key = str((openrouter_credential or {}).get("secret") or "").strip()
+    if openrouter_key:
+        auth_mode = (
+            str((openrouter_credential or {}).get("auth_mode") or "").strip().lower()
+        )
+        if auth_mode != "api_key" or not openrouter_key.startswith("sk-or-"):
+            raise HTTPException(
+                status_code=503,
+                detail="The connected OpenRouter credential is not supported.",
+            )
+        env_cfg = agent.get("envConfig") or {}
+        system_prompt = env_cfg.get("systemPrompt") or (
+            f"You are {agent.get('humanName', agent['id'])}, "
+            f"{agent.get('roleTitle', 'AI Specialist')} in FuzeAgent Studio."
+        )
+        if rag_context:
+            system_prompt = f"{system_prompt}\n\nRelevant 4-Tier Brain Context:\n{rag_context[:3000]}"
+        system_prompt = (
+            f"{system_prompt}\n\n"
+            "You have no task execution tools in this chat call. Do not claim that code, "
+            "tests, deployments, or other external actions were run. Be clear about what "
+            "is analysis versus an action actually performed.\n"
+            f"{instructions}"
+        )
+        return await _openrouter_free_chat_completion(
+            openrouter_key,
+            [{"role": "user", "content": content}],
+            system_prompt=system_prompt,
+        )
+
+    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None:
         raise HTTPException(
             status_code=503, detail="Claude chat provider is unavailable."
         )
@@ -1818,7 +1866,35 @@ async def _plain_agent_model_completion(
         raise HTTPException(
             status_code=503, detail="Provider calls are disabled in test mode."
         )
-    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None or integrations_store is None:
+    if integrations_store is None:
+        raise HTTPException(
+            status_code=503, detail="Chat provider configuration is unavailable."
+        )
+    try:
+        openrouter_credential = await integrations_store.get_integration_secret(
+            organization_id, "openrouter"
+        )
+    except Exception as exc:
+        logger.warning(
+            "Plain agent chat OpenRouter lookup failed (%s)", type(exc).__name__
+        )
+        raise HTTPException(
+            status_code=503, detail="Chat provider configuration could not be loaded."
+        ) from exc
+
+    openrouter_key = str((openrouter_credential or {}).get("secret") or "").strip()
+    openrouter_mode = (
+        str((openrouter_credential or {}).get("auth_mode") or "").strip().lower()
+    )
+    if openrouter_key:
+        if openrouter_mode != "api_key" or not openrouter_key.startswith("sk-or-"):
+            raise HTTPException(
+                status_code=503,
+                detail="The connected OpenRouter credential is not supported.",
+            )
+        return await _openrouter_free_chat_completion(openrouter_key, history)
+
+    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None:
         raise HTTPException(
             status_code=503, detail="Claude chat provider is unavailable."
         )
@@ -1827,9 +1903,7 @@ async def _plain_agent_model_completion(
             organization_id, "claude"
         )
     except Exception as exc:
-        logger.warning(
-            "Plain agent chat credential lookup failed (%s)", type(exc).__name__
-        )
+        logger.warning("Plain agent chat Claude lookup failed (%s)", type(exc).__name__)
         raise HTTPException(
             status_code=503, detail="Claude integration could not be loaded."
         ) from exc
@@ -1842,11 +1916,12 @@ async def _plain_agent_model_completion(
             detail="A supported Claude API key is not connected for this organization.",
         )
 
-    system_prompt = (
-        "You are a conversational model in a plain text chat. You have no tools, skills, memory search, "
-        "or ability to inspect or change external systems. Never claim to have performed "
-        "actions outside this conversation. Be clear and helpful."
-    )
+        system_prompt = (
+            "You are a conversational model in a plain text chat. You have no tools, "
+            "skills, memory search, or ability to inspect or change external systems. "
+            "Never claim to have performed actions outside this conversation. Be clear "
+            "and helpful."
+        )
     try:
         client = AsyncAnthropic(api_key=api_key, timeout=30.0)
         response = await client.messages.create(
@@ -1873,6 +1948,71 @@ async def _plain_agent_model_completion(
         raise HTTPException(
             status_code=502, detail="Claude did not return a response."
         ) from exc
+
+
+async def _openrouter_free_chat_completion(
+    api_key: str,
+    history: List[Dict[str, str]],
+    *,
+    system_prompt: Optional[str] = None,
+) -> str:
+    """Call OpenRouter's free-model router with no client-controlled model choice."""
+    system_prompt = system_prompt or (
+        "You are a conversational model in a plain text chat. You have no tools, "
+        "skills, memory search, or ability to inspect or change external systems. "
+        "Never claim to have performed actions outside this conversation. Be clear "
+        "and helpful."
+    )
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            response = await client.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://app.fuzefront.com",
+                    "X-Title": "FuzeAgent",
+                },
+                json={
+                    "model": integrations_store.DEFAULT_OPENROUTER_MODEL,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        *history[-24:],
+                    ],
+                    "max_tokens": 1200,
+                    "temperature": 0.2,
+                },
+            )
+    except httpx.HTTPError as exc:
+        logger.warning("OpenRouter chat request failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=502, detail="OpenRouter did not return a response."
+        ) from exc
+
+    if response.status_code == 429:
+        raise HTTPException(
+            status_code=503,
+            detail="OpenRouter free-model capacity is temporarily rate-limited. Try again shortly.",
+        )
+    if response.status_code in (401, 403):
+        raise HTTPException(
+            status_code=503, detail="OpenRouter rejected the configured API key."
+        )
+    if response.status_code != 200:
+        logger.warning("OpenRouter chat returned HTTP %s", response.status_code)
+        raise HTTPException(
+            status_code=502, detail="OpenRouter did not return a response."
+        )
+    try:
+        payload = response.json()
+        answer = str(payload["choices"][0]["message"]["content"] or "").strip()
+    except (KeyError, IndexError, TypeError, ValueError):
+        answer = ""
+    if not answer:
+        raise HTTPException(
+            status_code=502, detail="OpenRouter returned an empty response."
+        )
+    return answer
 
 
 @router.post("/agent-chat/{agent_id}/send", summary="Send Plain Model Message to Agent")

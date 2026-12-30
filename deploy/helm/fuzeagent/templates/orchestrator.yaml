@@ -94,6 +94,12 @@ spec:
                   name: {{ include "fuzeagent.secretName" . }}
                   key: GOOGLE_API_KEY
                   optional: true
+            - name: OPENROUTER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fuzeagent.secretName" . }}
+                  key: OPENROUTER_API_KEY
+                  optional: true
             - name: ENCRYPTION_KEY
               valueFrom:
                 secretKeyRef:
