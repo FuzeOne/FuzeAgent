@@ -242,10 +242,10 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
               <Workflow className="w-5 h-5" />
             </span>
             <div>
-              <h3 className="text-base font-bold" style={{ color: 'var(--text-primary, #e7ecf5)', margin: 0 }}>
+              <h3 className="text-base font-bold create-agent-modal-title" style={{ color: 'var(--text-primary, #e7ecf5)', margin: 0 }}>
                 Deploy New Agent
               </h3>
-              <p className="text-xs" style={{ color: 'var(--text-secondary, #9fa9bc)', marginTop: '2px', margin: 0 }}>
+              <p className="text-xs create-agent-modal-subtitle" style={{ color: 'var(--text-secondary, #9fa9bc)', marginTop: '2px', margin: 0 }}>
                 Select an assembled Agent Blueprint (Image + Policy + Connectors + Brains) or configure a custom agent.
               </p>
             </div>
@@ -273,7 +273,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
               onClick={() => setActiveTab('blueprint')}
               className={`pb-3 px-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all create-agent-modal-tab ${
                 activeTab === 'blueprint'
-                  ? 'border-indigo-500 text-indigo-400'
+                  ? 'border-indigo-500 text-indigo-400 is-active'
                   : 'border-transparent opacity-60 hover:opacity-100 text-[var(--text-secondary)]'
               }`}
             >
@@ -288,7 +288,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
               onClick={() => setActiveTab('custom')}
               className={`pb-3 px-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all create-agent-modal-tab ${
                 activeTab === 'custom'
-                  ? 'border-indigo-500 text-indigo-400'
+                  ? 'border-indigo-500 text-indigo-400 is-active'
                   : 'border-transparent opacity-60 hover:opacity-100 text-[var(--text-secondary)]'
               }`}
             >
@@ -343,13 +343,13 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                   />
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 create-agent-blueprint-filters">
                   {['all', 'development', 'devops', 'marketing', 'qa'].map(cat => (
                     <button
                       key={cat}
                       onClick={() => setCategoryFilter(cat)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] capitalize border transition-all ${
-                        categoryFilter === cat ? 'font-bold' : 'opacity-60 hover:opacity-100'
+                      className={`px-2 py-0.5 rounded-lg capitalize border transition-all create-agent-blueprint-filter ${
+                        categoryFilter === cat ? 'font-bold is-active' : 'opacity-60 hover:opacity-100'
                       }`}
                       style={{
                         backgroundColor: categoryFilter === cat ? 'var(--bg-quaternary)' : 'transparent',
@@ -362,7 +362,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                   ))}
                 </div>
 
-                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                <div className="space-y-2 overflow-y-auto pr-1 create-agent-blueprint-list">
                   {filteredBlueprints.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500 border rounded-xl" style={{ borderColor: 'var(--border-color)' }}>
                       No templates match filter. Create one in Templates Hub.
@@ -374,7 +374,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                         <div
                           key={bp.id}
                           onClick={() => handleSelectBlueprint(bp)}
-                          className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                          className={`p-3 rounded-xl border cursor-pointer transition-all create-agent-blueprint-card ${
                             isSelected ? 'ring-1 ring-indigo-500/50 shadow-md' : 'hover:border-slate-700'
                           }`}
                           style={{
@@ -382,12 +382,12 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                             borderColor: isSelected ? 'var(--accent-color, #6e5cff)' : 'var(--border-color, #232c3d)',
                           }}
                         >
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start justify-between gap-2 create-agent-blueprint-card-heading">
                             <div>
-                              <h4 className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                              <h4 className="font-bold create-agent-blueprint-card-name" style={{ color: 'var(--text-primary)' }}>
                                 {bp.name}
                               </h4>
-                              <p className="text-[11px] font-medium" style={{ color: 'var(--accent-color, #6e5cff)' }}>
+                              <p className="font-medium create-agent-blueprint-card-role" style={{ color: 'var(--accent-color, #6e5cff)' }}>
                                 {bp.role}
                               </p>
                             </div>
@@ -396,11 +396,11 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                             </Badge>
                           </div>
 
-                          <p className="text-[11px] line-clamp-2 my-2 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          <p className="my-2 leading-relaxed create-agent-blueprint-description" style={{ color: 'var(--text-secondary)' }}>
                             {bp.description}
                           </p>
 
-                          <div className="flex items-center gap-3 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
+                          <div className="flex items-center gap-3 create-agent-blueprint-meta" style={{ color: 'var(--text-tertiary)' }}>
                             <span className="flex items-center gap-1">
                               <Box className="w-3 h-3 text-indigo-400" />
                               {bp.imageTemplateName || bp.imageTemplateId}
@@ -419,7 +419,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
 
               {/* Right Column: Selected Blueprint Form & Deployment Options */}
               <div 
-                className="p-5 rounded-xl border flex flex-col justify-between space-y-4"
+                className="p-5 rounded-xl border flex flex-col space-y-4 create-agent-blueprint-form-panel"
                 style={{
                   minWidth: 0,
                   backgroundColor: 'var(--bg-tertiary, #141a26)',
@@ -428,12 +428,12 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                 }}
               >
                 {selectedBlueprint ? (
-                  <form onSubmit={handleBlueprintSubmit} className="space-y-3.5 text-xs">
+                  <form onSubmit={handleBlueprintSubmit} className="space-y-3.5 create-agent-blueprint-form">
                     <div>
-                      <span className="text-[10px] uppercase font-bold tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                      <span className="uppercase font-bold tracking-wider create-agent-section-label" style={{ color: 'var(--text-secondary)' }}>
                         Selected Blueprint Specifications
                       </span>
-                      <div className="p-3 rounded-lg border mt-1 space-y-1.5" style={{ backgroundColor: 'var(--bg-quaternary)', borderColor: 'var(--border-color)' }}>
+                      <div className="p-3 rounded-lg border mt-1 space-y-1.5 create-agent-specifications" style={{ backgroundColor: 'var(--bg-quaternary)', borderColor: 'var(--border-color)' }}>
                         <div className="flex items-center justify-between create-agent-spec-row">
                           <span className="font-semibold text-slate-300">Foundation Image:</span>
                           <span className="font-mono text-indigo-300">{selectedBlueprint.imageTemplateName || selectedBlueprint.imageTemplateId}</span>
@@ -454,7 +454,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                     </div>
 
                     <div>
-                      <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Agent Instance Name *</label>
+                      <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Agent Instance Name *</label>
                       <input
                         type="text"
                         value={blueprintForm.name}
@@ -466,7 +466,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                     </div>
 
                     <div>
-                      <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Primary Goal</label>
+                      <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Primary Goal</label>
                       <textarea
                         rows={2}
                         value={blueprintForm.goal}
@@ -477,7 +477,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                     </div>
 
                     <div>
-                      <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Target Team Assignment</label>
+                      <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Target Team Assignment</label>
                       <div className="p-2.5 rounded-lg border flex items-center justify-between" style={{ backgroundColor: 'var(--bg-quaternary)', borderColor: 'var(--border-color)' }}>
                         <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
                           {currentTeam ? currentTeam.name : 'No team selected (Pick team in header)'}
@@ -511,10 +511,10 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
 
           {/* TAB 2: CUSTOM FROM FOUNDATION IMAGE */}
           {activeTab === 'custom' && (
-            <form onSubmit={handleCustomSubmit} className="space-y-4 text-xs max-w-xl mx-auto">
+            <form onSubmit={handleCustomSubmit} className="space-y-4 text-xs max-w-xl mx-auto create-agent-custom-form">
               <div className="grid grid-cols-2 gap-4 create-agent-custom-name-row">
-                <div>
-                  <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Agent Name *</label>
+                    <div>
+                      <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Agent Name *</label>
                   <input
                     type="text"
                     value={customForm.name}
@@ -526,7 +526,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
                   />
                 </div>
                 <div>
-                  <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Role / Specialty</label>
+                    <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Role / Specialty</label>
                   <input
                     type="text"
                     value={customForm.role}
@@ -539,7 +539,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
               </div>
 
               <div>
-                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Foundation Container Image</label>
+                <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Foundation Container Image</label>
                 <select
                   value={selectedImageId}
                   onChange={e => setSelectedImageId(e.target.value)}
@@ -555,7 +555,7 @@ export const CreateAgentModal: React.FC<CreateAgentModalProps> = React.memo(({
               </div>
 
               <div>
-                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>Goal & Autonomous Scope</label>
+                <label className="block mb-1 font-semibold create-agent-field-label" style={{ color: 'var(--text-secondary)' }}>Goal & Autonomous Scope</label>
                 <textarea
                   rows={2}
                   value={customForm.goal}
