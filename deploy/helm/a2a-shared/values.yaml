@@ -15,6 +15,13 @@
 a2a:
   # The gate. false = the shared A2A server is not deployed at all.
   enabled: false
+  # SealedSecret resources gate. Kept false in values-prod.yaml so the CI
+  # kubeconform pass (which cannot download the bitnami CRD schema) does not
+  # attempt to validate encrypted SealedSecret payloads. Set to true only in
+  # the ArgoCD-specific overlay (argo-sealed-secrets-prod.yaml) which is
+  # listed in the Application's valueFiles but excluded from the CI glob
+  # (deploy/helm/*/values-*.yaml).
+  sealedSecretsEnabled: false
 
   image:
     repository: ghcr.io/fuzeone/fuze-a2a

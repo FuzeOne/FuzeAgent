@@ -16,6 +16,7 @@ spec:
     helm:
       valueFiles:
         - values-prod.yaml
+        - argo-sealed-secrets-prod.yaml
   destination:
     server: https://kubernetes.default.svc
     # binding.md/card-projection.md §2 hardcode a2a-shared.fuzeagent.svc — the
