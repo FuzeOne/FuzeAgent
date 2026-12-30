@@ -38,6 +38,7 @@ SAMPLE_GH_OAUTH = "gho_" + "unitTestOAuth00000007c8d"
 SAMPLE_GH_DEVICE = "gho_" + "unitTestDevice0000003e4f"
 SAMPLE_CLAUDE_API = "sk-ant-api03-" + "unitTestApiKey00009f0e"
 SAMPLE_CLAUDE_OAUTH = "sk-ant-oat01-" + "unitTestOAuth000009f0e"
+SAMPLE_OPENROUTER_KEY = "sk-or-v1-" + "unitTestOpenRouterKey00000000"
 
 
 def _make_mock_httpx_client(*, get_side_effect=None, post_side_effect=None):
@@ -77,6 +78,7 @@ def clean_integration_state(monkeypatch):
         "GITHUB_TOKEN",
         "GH_TOKEN",
         "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "GITHUB_OAUTH_CLIENT_ID",
         "GITHUB_OAUTH_CLIENT_SECRET",
@@ -176,6 +178,147 @@ def test_cluster_env_fallback_for_github_and_claude(monkeypatch, client: TestCli
     serialized = json.dumps(body)
     assert SAMPLE_GH_PAT not in serialized
     assert SAMPLE_CLAUDE_OAUTH not in serialized
+
+
+def test_openrouter_cluster_env_status_is_masked(monkeypatch, client: TestClient):
+    monkeypatch.setenv("OPENROUTER_API_KEY", SAMPLE_OPENROUTER_KEY)
+    response = client.get("/api/integrations/status")
+    assert response.status_code == 200
+    status = response.json()["openrouter"]
+    assert status["connected"] is True
+    assert status["source"] == "cluster_env"
+    assert status["masked_token"] == "sk-or-...0000"
+    assert status["metadata"]["model"] == "openrouter/free"
+    assert SAMPLE_OPENROUTER_KEY not in response.text
+
+
+def test_openrouter_connect_verifies_and_stores_key(client: TestClient):
+    ctx, client_mock = _make_mock_httpx_client(
+        get_side_effect=lambda *_args, **_kwargs: _mock_response(200, {"data": []})
+    )
+    with patch("integrations_router.httpx.AsyncClient", return_value=ctx):
+        response = client.post(
+            "/api/integrations/openrouter/connect",
+            json={"token": SAMPLE_OPENROUTER_KEY},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["connected"] is True
+    assert body["provider"] == "openrouter"
+    assert body["masked_token"] == "sk-or-...0000"
+    assert body["metadata"]["model"] == "openrouter/free"
+    assert SAMPLE_OPENROUTER_KEY not in response.text
+    client_mock.get.assert_awaited_once_with(
+        "https://openrouter.ai/api/v1/models",
+        headers={"Authorization": f"Bearer {SAMPLE_OPENROUTER_KEY}"},
+    )
+
+
+def test_openrouter_connect_rejects_invalid_key(client: TestClient):
+    ctx, _ = _make_mock_httpx_client(
+        get_side_effect=lambda *_args, **_kwargs: _mock_response(401)
+    )
+    with patch("integrations_router.httpx.AsyncClient", return_value=ctx):
+        response = client.post(
+            "/api/integrations/openrouter/connect",
+            json={"token": SAMPLE_OPENROUTER_KEY},
+        )
+    assert response.status_code == 401
+
+
+def test_openrouter_free_chat_uses_fixed_router_and_history(monkeypatch):
+    import studio_router
+
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(
+        integrations_store,
+        "get_integration_secret",
+        AsyncMock(
+            return_value={"secret": SAMPLE_OPENROUTER_KEY, "auth_mode": "api_key"}
+        ),
+    )
+    provider_response = _mock_response(
+        200,
+        {"choices": [{"message": {"content": "Hello from the free route."}}]},
+    )
+    provider_ctx, provider_client = _make_mock_httpx_client(
+        post_side_effect=lambda *_args, **_kwargs: provider_response
+    )
+    with patch("studio_router.httpx.AsyncClient", return_value=provider_ctx):
+        answer = asyncio.run(
+            studio_router._plain_agent_model_completion(
+                "org_default",
+                {"id": "agent-test"},
+                [
+                    {"role": "user", "content": "Hi"},
+                    {"role": "assistant", "content": "Hello"},
+                ],
+            )
+        )
+
+    assert answer == "Hello from the free route."
+    provider_client.post.assert_awaited_once()
+    args, kwargs = provider_client.post.await_args
+    assert args[0] == "https://openrouter.ai/api/v1/chat/completions"
+    assert kwargs["json"]["model"] == "openrouter/free"
+    assert kwargs["json"]["messages"][1:] == [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello"},
+    ]
+    assert kwargs["headers"]["Authorization"] == f"Bearer {SAMPLE_OPENROUTER_KEY}"
+
+
+def test_openrouter_free_router_is_used_for_orchestrator_chat(monkeypatch):
+    import studio_router
+
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(
+        integrations_store,
+        "get_integration_secret",
+        AsyncMock(
+            return_value={"secret": SAMPLE_OPENROUTER_KEY, "auth_mode": "api_key"}
+        ),
+    )
+    provider_ctx, provider_client = _make_mock_httpx_client(
+        post_side_effect=lambda *_args, **_kwargs: _mock_response(
+            200,
+            {"choices": [{"message": {"content": "Orchestrator reply."}}]},
+        )
+    )
+    with patch("studio_router.httpx.AsyncClient", return_value=provider_ctx):
+        answer = asyncio.run(
+            studio_router._maybe_anthropic_completion(
+                "org_default",
+                {"id": "orchestrator", "humanName": "Orchestrator"},
+                "How are you?",
+                "Useful context",
+                "be concise",
+            )
+        )
+    assert answer == "Orchestrator reply."
+    args, kwargs = provider_client.post.await_args
+    assert kwargs["json"]["model"] == "openrouter/free"
+    system_prompt = kwargs["json"]["messages"][0]["content"]
+    assert "Useful context" in system_prompt
+    assert "be concise" in system_prompt
+
+
+def test_openrouter_free_chat_maps_rate_limit_to_service_unavailable():
+    import studio_router
+
+    provider_ctx, _ = _make_mock_httpx_client(
+        post_side_effect=lambda *_args, **_kwargs: _mock_response(429)
+    )
+    with patch("studio_router.httpx.AsyncClient", return_value=provider_ctx):
+        with pytest.raises(studio_router.HTTPException) as exc_info:
+            asyncio.run(
+                studio_router._openrouter_free_chat_completion(
+                    SAMPLE_OPENROUTER_KEY,
+                    [{"role": "user", "content": "Hi"}],
+                )
+            )
+    assert exc_info.value.status_code == 503
+    assert "rate-limited" in exc_info.value.detail
 
 
 # ---------------------------------------------------------------------------

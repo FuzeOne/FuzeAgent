@@ -10,7 +10,8 @@ reconciles them. We never `kubectl apply` to prod.
   into the `fuzeagent` namespace.
   - `fuzeagent-secrets.yaml` — app env: `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD`,
     `JWT_SECRET`, `ENCRYPTION_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-    `GOOGLE_API_KEY`. Consumed via `secret.existingSecret: fuzeagent-secrets`.
+    `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`. Consumed via
+    `secret.existingSecret: fuzeagent-secrets`.
   - `ghcr-pull.yaml` — GHCR image-pull secret (name **must** match
     `imagePullSecrets` in `values-prod.yaml` = `ghcr-pull`).
 

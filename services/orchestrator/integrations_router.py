@@ -49,6 +49,7 @@ _ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models"
 _ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 _ANTHROPIC_API_VERSION = "2023-06-01"
 _ANTHROPIC_OAUTH_BETA = "oauth-2025-04-20"
+_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 _OAUTH_RETURN_PATH = "/apps/fuzeagent/"
 
@@ -94,6 +95,11 @@ class ClaudeConnectRequest(BaseModel):
 class ClaudeTestRequest(BaseModel):
     organization_id: str = Field(default=integrations_store.DEFAULT_ORG_ID)
     model: Optional[str] = None
+
+
+class OpenRouterConnectRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+    organization_id: str = Field(default=integrations_store.DEFAULT_ORG_ID)
 
 
 # ---------------------------------------------------------------------------
@@ -816,9 +822,55 @@ async def test_claude_connection(
     }
 
 
+@router.post("/openrouter/connect")
+async def connect_openrouter(
+    payload: OpenRouterConnectRequest,
+) -> Dict[str, Any]:
+    """Verify an OpenRouter key and store it encrypted for free-model chat."""
+    token = payload.token.strip()
+    if len(token) < 20 or not token.startswith("sk-or-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid OpenRouter API key beginning with sk-or-.",
+        )
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(
+                _OPENROUTER_MODELS_URL,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+    except httpx.HTTPError as exc:
+        logger.warning("OpenRouter key verification failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to reach OpenRouter to verify the key.",
+        ) from exc
+
+    if response.status_code in (401, 403):
+        raise HTTPException(status_code=401, detail="OpenRouter rejected this API key.")
+    if response.status_code != 200:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OpenRouter returned HTTP {response.status_code} while verifying the key.",
+        )
+
+    return await integrations_store.save_integration(
+        organization_id=payload.organization_id,
+        provider="openrouter",
+        auth_mode="api_key",
+        secret_value=token,
+        metadata={
+            "model": integrations_store.DEFAULT_OPENROUTER_MODEL,
+            "verified": True,
+            "verification_note": "Verified against OpenRouter Models API",
+        },
+    )
+
+
 @router.delete("/{provider}")
 async def disconnect_integration(
-    provider: Literal["github", "claude"],
+    provider: Literal["github", "claude", "openrouter"],
     organization_id: str = Query(default=integrations_store.DEFAULT_ORG_ID),
 ) -> Dict[str, Any]:
     """Delete explicitly stored credentials for the given provider."""
