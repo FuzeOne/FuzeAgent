@@ -1793,6 +1793,7 @@ async def list_plain_agent_chat_messages(
     agent_id: str,
     organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
 ):
+    requested_organization_id = organization_id
     organization_id, thread_id = await _plain_agent_chat_context(
         request, agent_id, organization_id
     )
