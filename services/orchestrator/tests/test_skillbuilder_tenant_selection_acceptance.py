@@ -21,9 +21,9 @@ ORCHESTRATOR_PATH = Path(
 )
 sys.path.insert(0, str(ORCHESTRATOR_PATH))
 
-from auth import CurrentUser  # noqa: E402
 import fuze_security  # noqa: E402
 import skillbuilder_router  # noqa: E402
+from auth import CurrentUser  # noqa: E402
 from skillbuilder_store import SkillBuilderStore  # noqa: E402
 
 _FIXTURE_CREDENTIAL = "synthetic-session-value"
