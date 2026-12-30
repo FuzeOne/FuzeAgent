@@ -545,8 +545,10 @@ class TestCodingRunsFuzeKeysInjection:
         driver.k8s_core_api = mock_core
         driver.k8s_network_api = mock_network
 
-        with patch("fuzekeys_resolver.httpx.AsyncClient", return_value=fk_ctx), (
-            patch.object(coding_pipeline_router, "k8s_sandbox_driver", driver)
+        with patch(
+            "fuzekeys_resolver.httpx.AsyncClient", return_value=fk_ctx
+        ), patch.object(
+            coding_pipeline_router, "k8s_sandbox_driver", driver
         ), patch.object(
             coding_pipeline_router,
             "_watch_k8s_coding_pod",
@@ -596,8 +598,10 @@ class TestCodingRunsFuzeKeysInjection:
         assert secret_body["stringData"]["GITHUB_TOKEN"] == SAMPLE_GH_PAT
 
         # Verify retry preserves project_id, user_email, and fuzekeys_secret_ref
-        with patch("fuzekeys_resolver.httpx.AsyncClient", return_value=fk_ctx), (
-            patch.object(coding_pipeline_router, "k8s_sandbox_driver", driver)
+        with patch(
+            "fuzekeys_resolver.httpx.AsyncClient", return_value=fk_ctx
+        ), patch.object(
+            coding_pipeline_router, "k8s_sandbox_driver", driver
         ), patch.object(
             coding_pipeline_router,
             "_watch_k8s_coding_pod",

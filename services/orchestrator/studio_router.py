@@ -1478,7 +1478,8 @@ async def bootstrap_project_repo(
     squad_model = StudioSquadModel(
         name=squad_name,
         domain="platform",
-        description=payload.description or f"Autonomous engineering team for {payload.repo}",
+        description=payload.description
+        or f"Autonomous engineering team for {payload.repo}",
         leadHumanId="human-vp-eng",
         teamBrainId=team_brain_id,
         color="#3B82F6",
@@ -1598,9 +1599,7 @@ async def delete_project(
         project_id, organization_id=organization_id
     )
     if not deleted:
-        raise HTTPException(
-            status_code=404, detail=f"Project '{project_id}' not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
     return {"status": "deleted", "id": project_id}
 
 
@@ -1716,15 +1715,25 @@ async def _plain_agent_chat_context(
     selector = (request.headers.get("X-Fuze-Tenant") or "").strip()
     if selector and selector != user.tenant_id:
         if not user.token or not platform_security_enabled():
-            raise HTTPException(status_code=403, detail="Tenant context could not be verified.")
+            raise HTTPException(
+                status_code=403, detail="Tenant context could not be verified."
+            )
         try:
             identity = await fuze_security.get_session(
                 user.token, tenant=selector, raise_on_service_error=True
             )
         except fuze_security.SecurityServiceUnavailable as exc:
-            raise HTTPException(status_code=503, detail="Tenant verification is unavailable.") from exc
-        if identity is None or identity.userId != user.id or identity.tenantId != selector:
-            raise HTTPException(status_code=403, detail="Tenant context could not be verified.")
+            raise HTTPException(
+                status_code=503, detail="Tenant verification is unavailable."
+            ) from exc
+        if (
+            identity is None
+            or identity.userId != user.id
+            or identity.tenantId != selector
+        ):
+            raise HTTPException(
+                status_code=403, detail="Tenant context could not be verified."
+            )
         user = CurrentUser.from_identity(identity, token=user.token)
 
     requested = str(requested_organization_id or studio_store.DEFAULT_ORG_ID).strip()
@@ -1780,14 +1789,24 @@ async def _plain_agent_model_completion(
     history: List[Dict[str, str]],
 ) -> str:
     if os.getenv("TESTING") == "1":
-        raise HTTPException(status_code=503, detail="Provider calls are disabled in test mode.")
+        raise HTTPException(
+            status_code=503, detail="Provider calls are disabled in test mode."
+        )
     if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None or integrations_store is None:
-        raise HTTPException(status_code=503, detail="Claude chat provider is unavailable.")
+        raise HTTPException(
+            status_code=503, detail="Claude chat provider is unavailable."
+        )
     try:
-        credential = await integrations_store.get_integration_secret(organization_id, "claude")
+        credential = await integrations_store.get_integration_secret(
+            organization_id, "claude"
+        )
     except Exception as exc:
-        logger.warning("Plain agent chat credential lookup failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=503, detail="Claude integration could not be loaded.") from exc
+        logger.warning(
+            "Plain agent chat credential lookup failed (%s)", type(exc).__name__
+        )
+        raise HTTPException(
+            status_code=503, detail="Claude integration could not be loaded."
+        ) from exc
 
     api_key = str((credential or {}).get("secret") or "").strip()
     auth_mode = str((credential or {}).get("auth_mode") or "").strip().lower()
@@ -1817,13 +1836,17 @@ async def _plain_agent_model_completion(
             if getattr(block, "type", "") == "text"
         ).strip()
         if not answer:
-            raise HTTPException(status_code=502, detail="Claude returned an empty response.")
+            raise HTTPException(
+                status_code=502, detail="Claude returned an empty response."
+            )
         return answer
     except HTTPException:
         raise
     except Exception as exc:
         logger.warning("Plain agent chat model request failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=502, detail="Claude did not return a response.") from exc
+        raise HTTPException(
+            status_code=502, detail="Claude did not return a response."
+        ) from exc
 
 
 @router.post("/agent-chat/{agent_id}/send", summary="Send Plain Model Message to Agent")

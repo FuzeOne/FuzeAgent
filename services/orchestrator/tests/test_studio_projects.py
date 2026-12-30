@@ -358,9 +358,7 @@ def test_studio_bootstrap_returns_projects_and_general_coding_blueprint(
     gca = blueprints_by_id["bp-general-coding-agent"]
     assert gca["name"] == "General Coding Agent"
     assert gca["role"] == "Autonomous Full-Stack Coding Engineer"
-    assert (
-        gca["image"] == "ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest"
-    )
+    assert gca["image"] == "ghcr.io/fuzeone/fuzeagent/claude-runner-python-dev:latest"
 
     # Bootstrap a repo and confirm /api/studio/bootstrap reflects it
     studio_client.post(
