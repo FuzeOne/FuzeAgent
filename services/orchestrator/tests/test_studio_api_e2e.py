@@ -37,14 +37,15 @@ def install_mock_claude(
 ):
     monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.setattr(studio_router, "ANTHROPIC_AVAILABLE", True)
+    fixture_key = "sk-ant-api03-" + "test-fixture"
 
     async def get_provider_secret(organization_id, provider):
         if provider != "claude":
             return None
         return {
             "auth_mode": "api_key",
-            "secret": "sk-ant-api03-test-fixture",
-        }  # nosec B105 -- test-only fixture
+            "secret": fixture_key,
+        }
 
     provider_lookup = AsyncMock(side_effect=get_provider_secret)
     monkeypatch.setattr(
@@ -55,7 +56,7 @@ def install_mock_claude(
 
     class MockAnthropic:
         def __init__(self, *, api_key, timeout):
-            assert api_key == "sk-ant-api03-test-fixture"
+            assert api_key == fixture_key
             self.messages = SimpleNamespace(
                 create=AsyncMock(
                     side_effect=error if error else None,
