@@ -1,5 +1,4 @@
 import pytest
-
 from services.orchestrator.skillbuilder_document import (
     InvalidSkillDocument,
     canonicalize,

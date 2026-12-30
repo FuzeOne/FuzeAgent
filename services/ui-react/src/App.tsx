@@ -1,9 +1,11 @@
 import './index.css';
 import './fuzeagent-ui/studio.css';
+import './components/agentChatPanel.css';
 import reactFlowStyles from '@xyflow/react/dist/style.css?inline';
 import studioStyles from './fuzeagent-ui/studio.css?inline';
 import skillBuilderStyles from './fuzeagent-ui/skillBuilder.css?inline';
 import marketplaceStyles from './fuzeagent-ui/marketplace.css?inline';
+import agentChatPanelStyles from './components/agentChatPanel.css?inline';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Network,
@@ -30,6 +32,7 @@ import {
   Store,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
+import AgentChatPanel from './components/AgentChatPanel';
 import TasksView from './components/TasksView';
 import BrainsMemoryHierarchy from './components/BrainsMemoryHierarchy';
 import SandboxesView from './components/SandboxesView';
@@ -203,6 +206,7 @@ function FuzeAgentDashboard() {
     window.matchMedia('(max-width: 768px)').matches
   );
   const [chatThreadId, setChatThreadId] = useState<string>('orchestrator');
+  const [chatPanelAgentId, setChatPanelAgentId] = useState<string | null>(null);
   const [envAgentId, setEnvAgentId] = useState<string>('python-dev');
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
 
@@ -258,7 +262,7 @@ function FuzeAgentDashboard() {
     if (!isEmbedded) return;
     const style = document.createElement('style');
     style.dataset.fuzeagentStyles = 'embedded';
-    style.textContent = `${reactFlowStyles}\n${studioStyles}\n${skillBuilderStyles}\n${marketplaceStyles}`;
+    style.textContent = `${reactFlowStyles}\n${studioStyles}\n${skillBuilderStyles}\n${marketplaceStyles}\n${agentChatPanelStyles}`;
     document.head.appendChild(style);
     return () => style.remove();
   }, [isEmbedded]);
@@ -410,13 +414,13 @@ function FuzeAgentDashboard() {
   // Cross-view navigation helpers
   const handleChatWithAgent = useCallback((agentId: string) => {
     setChatThreadId(agentId);
-    navigateTo('chat');
-  }, [navigateTo]);
+    setChatPanelAgentId(agentId);
+  }, []);
 
   const handleChatWithOrchestrator = useCallback(() => {
     setChatThreadId('orchestrator');
-    navigateTo('chat');
-  }, [navigateTo]);
+    setChatPanelAgentId('orchestrator');
+  }, []);
 
   const handleConfigureAgentEnv = useCallback((agentId: string) => {
     setEnvAgentId(agentId);
@@ -612,6 +616,17 @@ function FuzeAgentDashboard() {
       team_name: a.squadName,
     }));
   }, [apiAgents, studioAgents]);
+
+  const chatPanelAgent = useMemo(() => {
+    if (!chatPanelAgentId) return null;
+    if (chatPanelAgentId === 'orchestrator') {
+      return { id: 'orchestrator', humanName: 'FuzeAgent', roleTitle: 'Assistant' };
+    }
+    const selected = studioAgents.find((candidate) => candidate.id === chatPanelAgentId);
+    return selected
+      ? { id: selected.id, humanName: selected.humanName, roleTitle: selected.roleTitle }
+      : null;
+  }, [chatPanelAgentId, studioAgents]);
 
   return (
     <div className={`fa-shell ${isDark ? 'dark' : 'light'} ${isEmbedded ? 'embedded' : ''}`} data-theme={isDark ? 'dark' : 'light'}>
@@ -1051,6 +1066,12 @@ function FuzeAgentDashboard() {
           onSubmit={handleAssignTaskSubmit}
         />
       )}
+
+      <AgentChatPanel
+        agent={chatPanelAgent}
+        organizationId={currentOrganization?.id || 'org_default'}
+        onClose={() => setChatPanelAgentId(null)}
+      />
     </div>
   );
 }

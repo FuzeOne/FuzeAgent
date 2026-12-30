@@ -15,23 +15,23 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
 from urllib.parse import urlsplit, urlunsplit
+from uuid import UUID, uuid4
 
-import pytest
 import asyncpg
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import skillbuilder_migrate  # noqa: E402
+import skillbuilder_permissions  # noqa: E402
+import skillbuilder_router  # noqa: E402
+import skillbuilder_store  # noqa: E402
 from app_builds.flags import set_provider  # noqa: E402
 from auth import CurrentUser  # noqa: E402
-import skillbuilder_router  # noqa: E402
-import skillbuilder_permissions  # noqa: E402
 from skillbuilder_permissions import resolve_skill_access  # noqa: E402
-import skillbuilder_store  # noqa: E402
-import skillbuilder_migrate  # noqa: E402
 
 
 class PersistentDatabaseDouble:

@@ -39,8 +39,8 @@ _CONNECTOR_PROVIDER_MAP: Dict[str, str] = {
     "github-token": "fuzeagent-github",
 }
 
-_LAST_RESOLUTION_SOURCE: contextvars.ContextVar[Optional[str]] = (
-    contextvars.ContextVar("fuzekeys_last_resolution_source", default=None)
+_LAST_RESOLUTION_SOURCE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "fuzekeys_last_resolution_source", default=None
 )
 
 
@@ -391,7 +391,9 @@ class FuzeKeysResolver:
         secret_val = str(record["secret"])
         auth_mode = str(record.get("auth_mode") or "")
         record_source = (
-            "env" if str(record.get("source") or "") == "cluster_env" else "integrations_vault"
+            "env"
+            if str(record.get("source") or "") == "cluster_env"
+            else "integrations_vault"
         )
 
         if provider == "github":

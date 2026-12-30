@@ -84,11 +84,11 @@ except ImportError:
     from studio_router import tasks_compat_router
 
 try:
-    from .skillbuilder_router import router as skillbuilder_router
     from .skillbuilder_permissions import router as skillbuilder_permissions_router
+    from .skillbuilder_router import router as skillbuilder_router
 except ImportError:
-    from skillbuilder_router import router as skillbuilder_router
     from skillbuilder_permissions import router as skillbuilder_permissions_router
+    from skillbuilder_router import router as skillbuilder_router
 
 try:
     from .marketplace_router import router as marketplace_router

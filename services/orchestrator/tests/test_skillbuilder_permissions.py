@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-
 from services.orchestrator.auth import CurrentUser
 from services.orchestrator.skillbuilder_permissions import (
     ShareGrantInput,

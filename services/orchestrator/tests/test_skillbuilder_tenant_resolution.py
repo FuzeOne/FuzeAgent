@@ -3,12 +3,11 @@
 import httpx
 import pytest
 from fastapi import HTTPException
-from starlette.requests import Request
-
 from services.orchestrator import fuze_security
 from services.orchestrator import skillbuilder_router as router_module
 from services.orchestrator.auth import CurrentUser
 from services.orchestrator.fuze_security import Identity
+from starlette.requests import Request
 
 _FIXTURE_CREDENTIAL = "synthetic-session-value"
 

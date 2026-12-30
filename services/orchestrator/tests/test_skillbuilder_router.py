@@ -6,7 +6,6 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi import Response as FastAPIResponse
 from fastapi.testclient import TestClient
-
 from services.orchestrator import skillbuilder_router as router_module
 from services.orchestrator.auth import get_current_user
 from services.orchestrator.skillbuilder_permissions import SkillAccess

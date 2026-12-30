@@ -684,8 +684,8 @@ async def connect_claude(
     model = (payload.model or integrations_store.DEFAULT_CLAUDE_MODEL).strip()
     effective_model = model or integrations_store.DEFAULT_CLAUDE_MODEL
     effective_user_email = (
-        (payload.user_email or x_user_email or "").strip().lower() or None
-    )
+        payload.user_email or x_user_email or ""
+    ).strip().lower() or None
 
     fuzekeys_secret_ref: Optional[str] = None
     fuzekeys_synced = False
