@@ -152,7 +152,9 @@ jobs:
       # --load pulls the built image into the local daemon so Trivy (below) can
       # scan it via the mounted docker.sock.
       run: |
-        docker buildx build --load -t fuzeagent-orchestrator:latest ./services/orchestrator
+        docker buildx build --load \
+          --build-context runner=containers/claude-runner-base \
+          -t fuzeagent-orchestrator:latest ./services/orchestrator
         docker buildx build --load \
           --secret id=github_token,env=GITHUB_TOKEN \
           -t fuzeagent-ui:latest ./services/ui-react

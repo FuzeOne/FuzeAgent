@@ -762,22 +762,33 @@ def _build_callback_url(run_id: str) -> str:
     return f"{base}/api/coding/runs/{run_id}/callback"
 
 
+def _code_pr_runner_candidates(module_path: Optional[Path] = None) -> List[Path]:
+    """Return workspace and packaged runner paths for local and image layouts."""
+    here = Path(module_path or __file__).resolve()
+    candidates: List[Path] = []
+    if len(here.parents) > 2:
+        candidates.append(
+            here.parents[2]
+            / "containers"
+            / "claude-runner-base"
+            / "fuze-code-pr-runner.py"
+        )
+    candidates.extend(
+        [
+            Path("/usr/local/bin/fuze-code-pr-runner.py"),
+            here.parent / "fuze-code-pr-runner.py",
+        ]
+    )
+    return candidates
+
+
 def _load_code_pr_runner_module() -> ModuleType:
     """Dynamically load `fuze-code-pr-runner.py` for orchestrator-worker mode."""
     global _RUNNER_MODULE_CACHE
     if _RUNNER_MODULE_CACHE is not None:
         return _RUNNER_MODULE_CACHE
 
-    here = Path(__file__).resolve()
-    candidates = [
-        here.parents[2]
-        / "containers"
-        / "claude-runner-base"
-        / "fuze-code-pr-runner.py",
-        Path("/usr/local/bin/fuze-code-pr-runner"),
-        here.parent / "fuze-code-pr-runner.py",
-    ]
-    for path in candidates:
+    for path in _code_pr_runner_candidates():
         if path.exists() and path.is_file():
             spec = importlib.util.spec_from_file_location(
                 "fuze_code_pr_runner", str(path)

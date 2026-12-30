@@ -43,9 +43,13 @@ ENV PATH=/root/.local/bin:$PATH
 # Copy source code
 COPY . .
 
+# Package the same runner used by the ephemeral claude-runner images so the
+# orchestrator-worker fallback can execute real repository coding runs.
+COPY --from=runner /fuze-code-pr-runner.py /usr/local/bin/fuze-code-pr-runner.py
+
 # Copy entrypoint script and set permissions
 COPY entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh /usr/local/bin/fuze-code-pr-runner.py
 
 # Run as root to avoid permission issues with installed packages
 # Note: In production, consider using a non-root user with proper permissions
