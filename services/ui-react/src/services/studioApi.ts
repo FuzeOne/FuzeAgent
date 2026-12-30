@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { AxiosInstance } from 'axios';
-import { authHeader, getToken } from '../lib/security/client';
+import { authHeader, getToken, hostedTenantSelector } from '../lib/security/client';
 import type {
   AgentEnvConfiguration,
   HumanCounterpart,
@@ -861,6 +861,34 @@ export const studioApi = {
       `/studio/chat/${encodeURIComponent(threadId)}/messages`
     );
     return { cleared: res.data?.cleared ?? true, threadId: res.data?.threadId ?? threadId };
+  },
+
+  // Plain model conversation for an agent identity. These endpoints do not
+  // enter the legacy RAG, task delegation, tool, or skill chat path.
+  async listPlainAgentChatMessages(agentId: string, organizationId = 'org_default'): Promise<StudioChatMessage[]> {
+    const tenantSelector = hostedTenantSelector();
+    const res = await studioHttp.get(
+      `/studio/agent-chat/${encodeURIComponent(agentId)}/messages`,
+      {
+        params: { organization_id: organizationId },
+        ...(tenantSelector ? { headers: { 'X-Fuze-Tenant': tenantSelector } } : {}),
+      }
+    );
+    return extractList<StudioChatMessage>(res.data, 'messages');
+  },
+
+  async sendPlainAgentChatMessage(
+    agentId: string,
+    content: string,
+    organizationId = 'org_default'
+  ): Promise<{ user_message: StudioChatMessage; reply_message: StudioChatMessage }> {
+    const tenantSelector = hostedTenantSelector();
+    const res = await studioHttp.post<{ user_message: StudioChatMessage; reply_message: StudioChatMessage }>(
+      `/studio/agent-chat/${encodeURIComponent(agentId)}/send`,
+      { content, organization_id: organizationId },
+      tenantSelector ? { headers: { 'X-Fuze-Tenant': tenantSelector } } : undefined
+    );
+    return res.data;
   },
 
   // Multimodal S3 Storage & Byte-Range Streaming

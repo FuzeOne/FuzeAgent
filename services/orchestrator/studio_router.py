@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Union
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 try:
@@ -34,10 +34,16 @@ except ImportError:
     ANTHROPIC_AVAILABLE = False
 
 try:
-    from . import brain_store, studio_store
+    from . import brain_store, fuze_security, studio_store
 except ImportError:
     import brain_store
+    import fuze_security
     import studio_store
+
+try:
+    from .auth import CurrentUser, platform_security_enabled
+except ImportError:
+    from auth import CurrentUser, platform_security_enabled
 
 try:
     from . import integrations_store
@@ -380,6 +386,11 @@ class ChatSendRequest(BaseModel):
     content: str = Field(..., min_length=1)
     mention_agent_ids: Optional[List[str]] = None
     agent_id: Optional[str] = None
+    organization_id: str = Field(default=studio_store.DEFAULT_ORG_ID)
+
+
+class PlainAgentChatSendRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=12000)
     organization_id: str = Field(default=studio_store.DEFAULT_ORG_ID)
 
 
@@ -1693,6 +1704,183 @@ async def compat_create_agent_task(
 # ---------------------------------------------------------------------------
 # 7. Orchestrator & Agent Chat Endpoints
 # ---------------------------------------------------------------------------
+
+
+async def _plain_agent_chat_context(
+    request: Request, agent_id: str, requested_organization_id: str
+) -> tuple[str, str]:
+    user = getattr(request.state, "current_user", None)
+    if user is None or not getattr(user, "id", None):
+        raise HTTPException(status_code=401, detail="Authentication is required.")
+
+    selector = (request.headers.get("X-Fuze-Tenant") or "").strip()
+    if selector and selector != user.tenant_id:
+        if not user.token or not platform_security_enabled():
+            raise HTTPException(status_code=403, detail="Tenant context could not be verified.")
+        try:
+            identity = await fuze_security.get_session(
+                user.token, tenant=selector, raise_on_service_error=True
+            )
+        except fuze_security.SecurityServiceUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Tenant verification is unavailable.") from exc
+        if identity is None or identity.userId != user.id or identity.tenantId != selector:
+            raise HTTPException(status_code=403, detail="Tenant context could not be verified.")
+        user = CurrentUser.from_identity(identity, token=user.token)
+
+    requested = str(requested_organization_id or studio_store.DEFAULT_ORG_ID).strip()
+    if requested == studio_store.DEFAULT_ORG_ID:
+        if user.tenant_id:
+            organization_id = user.tenant_id
+        elif len(user.organizations) == 1:
+            organization_id = next(iter(user.organizations))
+        elif len(user.organizations) > 1:
+            raise HTTPException(
+                status_code=403,
+                detail="Select an organization before starting this conversation.",
+            )
+        else:
+            organization_id = studio_store.DEFAULT_ORG_ID
+    else:
+        user.require_org_access(requested)
+        organization_id = requested
+
+    # Keep conversations private to the verified subject, including inside an
+    # organization that has multiple members.
+    return organization_id, f"plain-agent:{user.id}:{agent_id}"
+
+
+@router.get("/agent-chat/{agent_id}/messages", summary="List Plain Agent Chat Messages")
+async def list_plain_agent_chat_messages(
+    request: Request,
+    agent_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    organization_id, thread_id = await _plain_agent_chat_context(
+        request, agent_id, organization_id
+    )
+    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    if not agent and agent_id == "orchestrator":
+        agent = {
+            "id": "orchestrator",
+            "humanName": "FuzeAgent",
+            "roleTitle": "Assistant",
+        }
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    messages = await studio_store.list_chat_messages(
+        thread_id=thread_id,
+        organization_id=organization_id,
+    )
+    return {"messages": messages}
+
+
+async def _plain_agent_model_completion(
+    organization_id: str,
+    agent: Dict[str, Any],
+    history: List[Dict[str, str]],
+) -> str:
+    if os.getenv("TESTING") == "1":
+        raise HTTPException(status_code=503, detail="Provider calls are disabled in test mode.")
+    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None or integrations_store is None:
+        raise HTTPException(status_code=503, detail="Claude chat provider is unavailable.")
+    try:
+        credential = await integrations_store.get_integration_secret(organization_id, "claude")
+    except Exception as exc:
+        logger.warning("Plain agent chat credential lookup failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Claude integration could not be loaded.") from exc
+
+    api_key = str((credential or {}).get("secret") or "").strip()
+    auth_mode = str((credential or {}).get("auth_mode") or "").strip().lower()
+    if not api_key or auth_mode != "api_key" or not api_key.startswith("sk-ant-"):
+        raise HTTPException(
+            status_code=503,
+            detail="A supported Claude API key is not connected for this organization.",
+        )
+
+    system_prompt = (
+        "You are a conversational model in a plain text chat. You have no tools, skills, memory search, "
+        "or ability to inspect or change external systems. Never claim to have performed "
+        "actions outside this conversation. Be clear and helpful."
+    )
+    try:
+        client = AsyncAnthropic(api_key=api_key, timeout=30.0)
+        response = await client.messages.create(
+            model=str(agent.get("model") or "claude-sonnet-4-20250514"),
+            max_tokens=1200,
+            temperature=0.2,
+            system=system_prompt,
+            messages=history[-24:],
+        )
+        answer = "\n".join(
+            str(getattr(block, "text", ""))
+            for block in response.content
+            if getattr(block, "type", "") == "text"
+        ).strip()
+        if not answer:
+            raise HTTPException(status_code=502, detail="Claude returned an empty response.")
+        return answer
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Plain agent chat model request failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Claude did not return a response.") from exc
+
+
+@router.post("/agent-chat/{agent_id}/send", summary="Send Plain Model Message to Agent")
+async def send_plain_agent_chat_message(
+    request: Request, agent_id: str, req: PlainAgentChatSendRequest
+):
+    organization_id, thread_id = await _plain_agent_chat_context(
+        request, agent_id, req.organization_id
+    )
+    agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    if not agent and agent_id == "orchestrator":
+        agent = {
+            "id": "orchestrator",
+            "humanName": "FuzeAgent",
+            "roleTitle": "Assistant",
+        }
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+
+    content = req.content.strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="Message cannot be blank.")
+    user_message = await studio_store.append_chat_message(
+        thread_id=thread_id,
+        organization_id=organization_id,
+        message={
+            "role": "user",
+            "senderName": "You",
+            "content": content,
+            "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+        },
+    )
+    stored_messages = await studio_store.list_chat_messages(
+        thread_id=thread_id,
+        organization_id=organization_id,
+    )
+    history = [
+        {"role": message.get("role"), "content": str(message.get("content") or "")}
+        for message in stored_messages
+        if message.get("role") in {"user", "assistant"} and message.get("content")
+    ]
+    history = history[-24:]
+    while history and history[0]["role"] != "user":
+        history.pop(0)
+    answer = await _plain_agent_model_completion(organization_id, agent, history)
+    reply_message = await studio_store.append_chat_message(
+        thread_id=thread_id,
+        organization_id=organization_id,
+        message={
+            "role": "assistant",
+            "senderName": str(agent.get("humanName") or agent_id),
+            "senderRole": str(agent.get("roleTitle") or "Assistant"),
+            "content": answer,
+            "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+        },
+    )
+    return {"user_message": user_message, "reply_message": reply_message}
 
 
 @router.get("/chat/{thread_id}/messages", summary="List Chat Thread Messages")
