@@ -68,6 +68,7 @@ export const SandboxesView: React.FC = () => {
   const [sandboxes, setSandboxes] = useState<ActiveSandbox[]>(INITIAL_SANDBOXES);
   const [selectedSandboxId, setSelectedSandboxId] = useState<string>(INITIAL_SANDBOXES[0].id);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Sync live sandboxes from orchestrator backend
   useEffect(() => {
@@ -121,10 +122,13 @@ export const SandboxesView: React.FC = () => {
 
   const handleTerminate = async (id: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    setActionNotice(null);
+    setActionError(null);
     try {
       await api.terminateSandbox(id);
     } catch {
-      // ignore
+      setActionError(`Could not terminate sandbox ${id}. The backend did not confirm termination.`);
+      return;
     }
     setSandboxes(prev => prev.map(sb => sb.id === id ? { ...sb, status: 'terminating' as const } : sb));
     setActionNotice(`Terminating sandbox ${id} and releasing cluster PVC...`);
@@ -158,6 +162,11 @@ export const SandboxesView: React.FC = () => {
             <span>{actionNotice}</span>
           </div>
           <button onClick={() => setActionNotice(null)} className="opacity-60 hover:opacity-100">✕</button>
+        </div>
+      )}
+      {actionError && (
+        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-200">
+          {actionError}
         </div>
       )}
 
