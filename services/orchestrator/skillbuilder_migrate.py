@@ -35,7 +35,13 @@ def discover_migrations(
     directory: Path = MIGRATIONS_DIR,
 ) -> list[SkillBuilderMigration]:
     result = []
-    for path in sorted(directory.glob("01[0-9]_skillbuilder*.sql")):
+    # Provider definitions extend the same SkillBuilder/Studio agent schema,
+    # but retain their descriptive filename rather than a SkillBuilder prefix.
+    paths = set(directory.glob("01[0-9]_skillbuilder*.sql"))
+    provider_migration = directory / "012_agent_providers.sql"
+    if provider_migration.is_file():
+        paths.add(provider_migration)
+    for path in sorted(paths):
         version = path.name.split("_", 1)[0]
         sql = path.read_text(encoding="utf-8")
         result.append(
