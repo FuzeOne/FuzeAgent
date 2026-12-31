@@ -231,6 +231,19 @@ def test_openrouter_free_chat_uses_fixed_router_and_history(monkeypatch):
 
     monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.setattr(
+        studio_router.studio_store,
+        "get_provider",
+        AsyncMock(
+            return_value={
+                "id": "openrouter-free",
+                "provider_type": "openrouter",
+                "credential_provider": "openrouter",
+                "model": "openrouter/free",
+                "enabled": True,
+            }
+        ),
+    )
+    monkeypatch.setattr(
         integrations_store,
         "get_integration_secret",
         AsyncMock(
@@ -248,7 +261,7 @@ def test_openrouter_free_chat_uses_fixed_router_and_history(monkeypatch):
         answer = asyncio.run(
             studio_router._plain_agent_model_completion(
                 "org_default",
-                {"id": "agent-test"},
+                {"id": "agent-test", "providerId": "openrouter-free"},
                 [
                     {"role": "user", "content": "Hi"},
                     {"role": "assistant", "content": "Hello"},

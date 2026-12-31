@@ -5,6 +5,7 @@ import type {
   AgentEnvConfiguration,
   HumanCounterpart,
   StudioAgent,
+  StudioProvider,
   StudioProject,
   StudioSquad,
 } from '../fuzeagent-ui/studioTypes';
@@ -258,6 +259,7 @@ export interface AgentEnvSavePayload {
   humanCounterpartId?: string;
   imageTag?: string;
   model?: string;
+  providerId?: string;
   organization_id?: string;
 }
 
@@ -646,6 +648,14 @@ export const studioApi = {
   },
 
   // Agents
+  async listProviders(organizationId = 'org_default'): Promise<StudioProvider[]> {
+    const res = await studioHttp.get<StudioProvider[] | { providers: StudioProvider[] }>(
+      '/studio/providers',
+      { params: { organization_id: organizationId } }
+    );
+    return Array.isArray(res.data) ? res.data : res.data.providers;
+  },
+
   async listAgents(organizationId = 'org_default'): Promise<StudioAgent[]> {
     const res = await studioHttp.get('/studio/agents', {
       params: { organization_id: organizationId },

@@ -36,6 +36,7 @@ export interface AgentEnvMetaPatch {
   humanCounterpartId?: string;
   imageTag?: string;
   model?: string;
+  providerId?: string;
 }
 
 export interface UseStudioStateResult {
@@ -468,6 +469,7 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
             humanCounterpartId: meta?.humanCounterpartId ?? existing.humanCounterpartId,
             imageTag: meta?.imageTag ?? envConfig.imageUri ?? existing.imageTag,
             model: meta?.model ?? envConfig.model ?? existing.model,
+            providerId: meta?.providerId ?? existing.providerId,
             tools: envConfig.tools.filter((t) => t.enabled).map((t) => t.id),
             skills: envConfig.skills.filter((s) => s.enabled).map((s) => s.id),
           }
@@ -487,6 +489,7 @@ export function useStudioState(organizationId = 'org_default'): UseStudioStateRe
           humanCounterpartId: meta?.humanCounterpartId,
           imageTag: meta?.imageTag ?? envConfig.imageUri,
           model: meta?.model ?? envConfig.model,
+          providerId: meta?.providerId,
           organization_id: organizationId,
         });
         if (res.agent) {

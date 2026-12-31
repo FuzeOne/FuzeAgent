@@ -7,7 +7,9 @@ import { AgentsGridView } from '../AgentsGridView';
 import { TemplatesAndImagesGrid } from '../TemplatesAndImagesGrid';
 import { OrchestratorChatStudio } from '../OrchestratorChatStudio';
 import { AgentEnvSetupStudio } from '../AgentEnvSetupStudio';
+import { ProvidersTab } from '../ProvidersTab';
 import { CommandPalette } from '../CommandPalette';
+import { studioApi } from '../../services/studioApi';
 import {
   DEFAULT_STUDIO_AGENTS,
   DEFAULT_HUMAN_COUNTERPARTS,
@@ -163,6 +165,16 @@ describe('FuzeAgent Studio 3.0 Components', () => {
 
   it('renders AgentEnvSetupStudio with Memory, Image, Setup Script, Tools & Skills tabs', () => {
     const onSave = vi.fn();
+    vi.spyOn(studioApi, 'listProviders').mockResolvedValue([
+      {
+        id: 'openrouter-free',
+        organization_id: 'org_default',
+        name: 'OpenRouter Free',
+        provider_type: 'openrouter',
+        model: 'openrouter/free',
+        enabled: true,
+      },
+    ]);
     render(
       <AgentEnvSetupStudio
         agents={DEFAULT_STUDIO_AGENTS}
@@ -175,10 +187,13 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     expect(screen.getAllByText(/Setup Script/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Tools & MCP/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Skills/i).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('tab', { name: /Skills, Persona & Guardrails/i }));
+    expect(screen.getByLabelText(/Chat Provider/i)).toHaveValue('openrouter-free');
 
     const scriptTab = screen.getAllByText(/Setup Script/i)[0];
     fireEvent.click(scriptTab);
     expect(screen.getAllByText(/Dry-Run/i).length).toBeGreaterThan(0);
+    vi.restoreAllMocks();
   });
 
   it('renders CommandPalette when open and dispatches navigation', () => {
@@ -200,6 +215,32 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     fireEvent.click(orgOption);
     expect(onNav).toHaveBeenCalledWith('org-chart');
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('renders provider catalog and agent assignments', async () => {
+    vi.spyOn(studioApi, 'listProviders').mockResolvedValue([
+      {
+        id: 'default',
+        organization_id: 'org_default',
+        name: 'Default (unconfigured)',
+        provider_type: 'default',
+        enabled: false,
+      },
+      {
+        id: 'openrouter-free',
+        organization_id: 'org_default',
+        name: 'OpenRouter Free',
+        provider_type: 'openrouter',
+        model: 'openrouter/free',
+        credential_provider: 'openrouter',
+        enabled: true,
+      },
+    ]);
+    render(<ProvidersTab organizationId="org_default" agents={[DEFAULT_STUDIO_AGENTS[0]]} />);
+    expect((await screen.findAllByText('OpenRouter Free')).length).toBeGreaterThan(0);
+    expect(screen.getByText('Default (unconfigured)')).toBeInTheDocument();
+    expect(screen.getAllByText('John').length).toBeGreaterThan(0);
+    vi.restoreAllMocks();
   });
 });
 

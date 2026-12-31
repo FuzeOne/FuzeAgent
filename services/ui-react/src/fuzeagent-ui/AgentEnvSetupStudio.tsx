@@ -49,6 +49,7 @@ import type {
   AgentToolConfig,
   HumanCounterpart,
   StudioAgent,
+  StudioProvider,
 } from './studioTypes';
 import { templateRegistry } from '../services/templateRegistry';
 import type { ImageTemplate } from '../services/templateRegistry';
@@ -61,12 +62,13 @@ import './studio.css';
 export interface AgentEnvSetupStudioProps {
   agents: StudioAgent[];
   humans: HumanCounterpart[];
+  organizationId?: string;
   selectedAgentId?: string;
   onSelectAgent?: (agentId: string) => void;
   onSaveAgentEnv: (
     agentId: string,
     updatedEnv: AgentEnvConfiguration,
-    updatedMeta?: { humanCounterpartId?: string; imageTag?: string; model?: string }
+    updatedMeta?: { humanCounterpartId?: string; imageTag?: string; model?: string; providerId?: string }
   ) => void;
   onChatWithAgent?: (agentId: string) => void;
   onManageBrains?: (brainId?: string) => void;
@@ -83,6 +85,7 @@ type WorkbenchTab = 'memory' | 'container' | 'bootstrap' | 'tools' | 'persona';
 interface AgentDraft {
   env: AgentEnvConfiguration;
   humanCounterpartId: string;
+  providerId: string;
 }
 
 interface PreflightCheckLog {
@@ -438,6 +441,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
 export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
   agents,
   humans,
+  organizationId = 'org_default',
   selectedAgentId,
   onSelectAgent,
   onSaveAgentEnv,
@@ -453,8 +457,19 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
   const [showYamlPreview, setShowYamlPreview] = useState<boolean>(false);
   const [yamlCopied, setYamlCopied] = useState<boolean>(false);
   const [draftsByAgent, setDraftsByAgent] = useState<Record<string, AgentDraft>>({});
+  const [providers, setProviders] = useState<StudioProvider[]>([]);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [isRestarting, setIsRestarting] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    void studioApi.listProviders(organizationId).then((items) => {
+      if (active) setProviders(items);
+    }).catch(() => {
+      if (active) setProviders([]);
+    });
+    return () => { active = false; };
+  }, [organizationId]);
 
   // Environment variable add form
   const [newEnvKey, setNewEnvKey] = useState<string>('');
@@ -504,6 +519,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
   const getSavedSnapshot = (agent: StudioAgent): AgentDraft => ({
     env: cloneEnvConfig(agent.envConfig),
     humanCounterpartId: agent.humanCounterpartId,
+    providerId: agent.providerId || 'openrouter-free',
   });
 
   const currentDraft: AgentDraft | null = useMemo(() => {
@@ -576,6 +592,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
       humanCounterpartId: currentDraft.humanCounterpartId,
       imageTag: savedEnv.imageUri,
       model: savedEnv.model,
+      providerId: currentDraft.providerId,
     });
     setDraftsByAgent((prevMap) => {
       const next = { ...prevMap };
@@ -599,6 +616,7 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
         humanCounterpartId: currentDraft.humanCounterpartId,
         imageTag: savedEnv.imageUri,
         model: savedEnv.model,
+        providerId: currentDraft.providerId,
       });
       setDraftsByAgent((prevMap) => {
         const next = { ...prevMap };
@@ -3073,6 +3091,33 @@ export const AgentEnvSetupStudio: React.FC<AgentEnvSetupStudioProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="agent-provider-select"
+                    style={{ display: 'block', fontSize: 12, fontWeight: 700, color: 'var(--fa-text-secondary)', marginBottom: 6 }}
+                  >
+                    Chat Provider
+                  </label>
+                  <select
+                    id="agent-provider-select"
+                    className="fa-select"
+                    value={currentDraft.providerId}
+                    onChange={(event) => updateCurrentDraft((prev) => ({ ...prev, providerId: event.target.value }))}
+                  >
+                    {providers.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.name}{provider.enabled ? '' : ' · not configured'}
+                      </option>
+                    ))}
+                    {!providers.some((provider) => provider.id === currentDraft.providerId) && (
+                      <option value={currentDraft.providerId}>{currentDraft.providerId}</option>
+                    )}
+                  </select>
+                  <div style={{ marginTop: 5, fontSize: 11, color: 'var(--fa-text-secondary)' }}>
+                    Agent chat uses this provider. Runtime sandbox model settings remain separate.
+                  </div>
                 </div>
 
                 {/* Temperature Slider */}

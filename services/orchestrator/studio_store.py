@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 DEFAULT_ORG_ID = "org_default"
+DEFAULT_PROVIDER_ID = "default"
+WORKING_PROVIDER_ID = "openrouter-free"
 _DB_COOLDOWN_SECONDS = 30.0
 
 _ENTITY_TABLES: Dict[str, str] = {
@@ -347,6 +349,7 @@ DEFAULT_STUDIO_AGENTS: List[Dict[str, Any]] = [
         "templateId": "bp-python-senior",
         "imageTag": "ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest",
         "model": "claude-sonnet-4-20250514",
+        "providerId": WORKING_PROVIDER_ID,
         "mountedBrainIds": [
             "brain_org_global",
             "brain_cross_backend",
@@ -1446,6 +1449,11 @@ _SEED_BY_ENTITY: Dict[str, List[Dict[str, Any]]] = {
     "projects": DEFAULT_PROJECTS,
 }
 
+# All built-in agents start on the working free provider. The unconfigured
+# default remains available as an explicit placeholder choice.
+for _default_agent in DEFAULT_STUDIO_AGENTS:
+    _default_agent.setdefault("providerId", WORKING_PROVIDER_ID)
+
 
 # ---------------------------------------------------------------------------
 # In-Memory Fallback Store (keyed by organization_id)
@@ -1516,8 +1524,24 @@ async def _ensure_studio_tables(conn: Any) -> None:
         CREATE TABLE IF NOT EXISTS studio_agents (
             id TEXT PRIMARY KEY,
             organization_id TEXT NOT NULL,
+            provider_id TEXT,
             payload JSONB NOT NULL,
             updated_at TIMESTAMPTZ DEFAULT NOW()
+        )
+        """)
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS studio_providers (
+            organization_id TEXT NOT NULL,
+            id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            provider_type TEXT NOT NULL,
+            model TEXT,
+            credential_provider TEXT,
+            base_url TEXT,
+            enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (organization_id, id)
         )
         """)
     await conn.execute("""
@@ -1614,8 +1638,8 @@ _SQL_SEED_INSERT: Dict[str, str] = {
         "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
     ),
     "agents": (
-        "INSERT INTO studio_agents (id, organization_id, payload, updated_at) "
-        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+        "INSERT INTO studio_agents (id, organization_id, provider_id, payload, updated_at) "
+        "VALUES ($1, $2, $4, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
     ),
     "blueprints": (
         "INSERT INTO studio_blueprints (id, organization_id, payload, updated_at) "
@@ -1634,7 +1658,7 @@ _SQL_SEED_INSERT: Dict[str, str] = {
 _SQL_LIST: Dict[str, str] = {
     "squads": "SELECT payload FROM studio_squads WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "humans": "SELECT payload FROM studio_humans WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
-    "agents": "SELECT payload FROM studio_agents WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "agents": "SELECT payload, provider_id FROM studio_agents WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "blueprints": "SELECT payload FROM studio_blueprints WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "tasks": "SELECT payload FROM studio_tasks WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "projects": "SELECT payload FROM studio_projects WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
@@ -1643,7 +1667,7 @@ _SQL_LIST: Dict[str, str] = {
 _SQL_GET: Dict[str, str] = {
     "squads": "SELECT payload FROM studio_squads WHERE id = $1 AND organization_id = $2",
     "humans": "SELECT payload FROM studio_humans WHERE id = $1 AND organization_id = $2",
-    "agents": "SELECT payload FROM studio_agents WHERE id = $1 AND organization_id = $2",
+    "agents": "SELECT payload, provider_id FROM studio_agents WHERE id = $1 AND organization_id = $2",
     "blueprints": "SELECT payload FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
     "tasks": "SELECT payload FROM studio_tasks WHERE id = $1 AND organization_id = $2",
     "projects": "SELECT payload FROM studio_projects WHERE id = $1 AND organization_id = $2",
@@ -1663,10 +1687,11 @@ _SQL_UPSERT: Dict[str, str] = {
         "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
     ),
     "agents": (
-        "INSERT INTO studio_agents (id, organization_id, payload, updated_at) "
-        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "INSERT INTO studio_agents (id, organization_id, provider_id, payload, updated_at) "
+        "VALUES ($1, $2, $4, $3::jsonb, NOW()) "
         "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
-        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+        "organization_id = EXCLUDED.organization_id, provider_id = EXCLUDED.provider_id, "
+        "updated_at = NOW()"
     ),
     "blueprints": (
         "INSERT INTO studio_blueprints (id, organization_id, payload, updated_at) "
@@ -1705,12 +1730,59 @@ async def _seed_entity_table_if_empty(
     if count == 0:
         for item in _SEED_BY_ENTITY[entity]:
             item_copy = copy.deepcopy(item)
-            await conn.execute(
-                _SQL_SEED_INSERT[entity],
-                item_copy["id"],
-                organization_id,
-                item_copy,
-            )
+            args = [item_copy["id"], organization_id, item_copy]
+            if entity == "agents":
+                args.append(item_copy.get("providerId") or WORKING_PROVIDER_ID)
+            await conn.execute(_SQL_SEED_INSERT[entity], *args)
+
+
+async def _ensure_organization_providers(conn: Any, organization_id: str) -> None:
+    """Seed safe provider metadata for an organization without storing secrets."""
+    for provider in (
+        (
+            DEFAULT_PROVIDER_ID,
+            "Default (unconfigured)",
+            "default",
+            None,
+            None,
+            None,
+            False,
+        ),
+        (
+            WORKING_PROVIDER_ID,
+            "OpenRouter Free",
+            "openrouter",
+            "openrouter/free",
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            True,
+        ),
+    ):
+        await conn.execute(
+            """
+        INSERT INTO studio_providers (
+            organization_id, id, name, provider_type, model,
+            credential_provider, base_url, enabled
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (organization_id, id) DO NOTHING
+        """,
+            organization_id,
+            provider[0],
+            provider[1],
+            provider[2],
+            provider[3],
+            provider[4],
+            provider[5],
+            provider[6],
+        )
+
+
+def _decode_agent_row(row: Any) -> Dict[str, Any]:
+    agent = _decode_payload(row["payload"])
+    provider_id = row.get("provider_id") if hasattr(row, "get") else row["provider_id"]
+    if provider_id:
+        agent["providerId"] = str(provider_id)
+    return agent
 
 
 async def _seed_chat_thread_if_empty(
@@ -1768,9 +1840,13 @@ async def _list_entity(
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
+                if entity == "agents":
+                    await _ensure_organization_providers(conn, organization_id)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
                 rows = await conn.fetch(_SQL_LIST[entity], organization_id)
                 _last_storage_mode = "postgresql"
+                if entity == "agents":
+                    return [_decode_agent_row(r) for r in rows], "postgresql"
                 return [_decode_payload(r["payload"]) for r in rows], "postgresql"
         except Exception as exc:
             _mark_db_unavailable(exc)
@@ -1787,10 +1863,18 @@ async def _get_entity(
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
+                if entity == "agents":
+                    await _ensure_organization_providers(conn, organization_id)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
                 row = await conn.fetchrow(_SQL_GET[entity], item_id, organization_id)
                 _last_storage_mode = "postgresql"
-                return _decode_payload(row["payload"]) if row else None
+                if not row:
+                    return None
+                return (
+                    _decode_agent_row(row)
+                    if entity == "agents"
+                    else _decode_payload(row["payload"])
+                )
         except Exception as exc:
             _mark_db_unavailable(exc)
 
@@ -1815,15 +1899,30 @@ async def _upsert_entity(
         try:
             async with get_db_connection() as conn:
                 await _ensure_studio_tables(conn)
+                if entity == "agents":
+                    await _ensure_organization_providers(conn, organization_id)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
-                await conn.execute(
-                    _SQL_UPSERT[entity],
-                    item_id,
-                    organization_id,
-                    record,
-                )
+                if entity == "agents":
+                    provider_id = str(record.get("providerId") or WORKING_PROVIDER_ID)
+                    exists = await conn.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM studio_providers WHERE organization_id = $1 AND id = $2)",
+                        organization_id,
+                        provider_id,
+                    )
+                    if not exists:
+                        raise HTTPException(
+                            status_code=422,
+                            detail="Provider is not available in this organization.",
+                        )
+                    record["providerId"] = provider_id
+                args = [item_id, organization_id, record]
+                if entity == "agents":
+                    args.append(record.get("providerId"))
+                await conn.execute(_SQL_UPSERT[entity], *args)
                 _last_storage_mode = "postgresql"
                 return copy.deepcopy(record)
+        except HTTPException:
+            raise
         except Exception as exc:
             _mark_db_unavailable(exc)
 
@@ -2026,6 +2125,61 @@ async def list_agents(organization_id: str = DEFAULT_ORG_ID) -> List[Dict[str, A
     return items
 
 
+async def list_providers(organization_id: str = DEFAULT_ORG_ID) -> List[Dict[str, Any]]:
+    global _last_storage_mode
+    if _should_try_db():
+        try:
+            async with get_db_connection() as conn:
+                await _ensure_studio_tables(conn)
+                await _ensure_organization_providers(conn, organization_id)
+                rows = await conn.fetch(
+                    """
+                    SELECT id, organization_id, name, provider_type, model,
+                           credential_provider, base_url, enabled
+                    FROM studio_providers
+                    WHERE organization_id = $1
+                    ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END, name, id
+                    """,
+                    organization_id,
+                    WORKING_PROVIDER_ID,
+                )
+                _last_storage_mode = "postgresql"
+                return [dict(row) for row in rows]
+        except Exception as exc:
+            _mark_db_unavailable(exc)
+    return [
+        {
+            "id": DEFAULT_PROVIDER_ID,
+            "organization_id": organization_id,
+            "name": "Default (unconfigured)",
+            "provider_type": "default",
+            "model": None,
+            "credential_provider": None,
+            "base_url": None,
+            "enabled": False,
+        },
+        {
+            "id": WORKING_PROVIDER_ID,
+            "organization_id": organization_id,
+            "name": "OpenRouter Free",
+            "provider_type": "openrouter",
+            "model": "openrouter/free",
+            "credential_provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "enabled": True,
+        },
+    ]
+
+
+async def get_provider(
+    provider_id: str, organization_id: str = DEFAULT_ORG_ID
+) -> Optional[Dict[str, Any]]:
+    providers = await list_providers(organization_id)
+    return next(
+        (provider for provider in providers if provider["id"] == provider_id), None
+    )
+
+
 async def get_agent(
     agent_id: str, organization_id: str = DEFAULT_ORG_ID
 ) -> Optional[Dict[str, Any]]:
@@ -2079,6 +2233,7 @@ async def update_agent_env(
             "humanCounterpartId",
             "imageTag",
             "mountedBrainIds",
+            "providerId",
             "organization_id",
         }
         env_patch = {k: v for k, v in data.items() if k not in top_only_keys}
@@ -2120,6 +2275,18 @@ async def update_agent_env(
         existing_env["model"] = data["model"]
     elif existing_env.get("model"):
         agent["model"] = existing_env["model"]
+
+    if "providerId" in data:
+        provider_id = str(data.get("providerId") or "").strip()
+        if not provider_id:
+            raise HTTPException(status_code=422, detail="Provider ID cannot be blank.")
+        provider = await get_provider(provider_id, organization_id)
+        if not provider:
+            raise HTTPException(
+                status_code=422,
+                detail="Provider is not available in this organization.",
+            )
+        agent["providerId"] = provider_id
 
     if isinstance(data.get("mountedBrainIds"), list):
         agent["mountedBrainIds"] = list(data["mountedBrainIds"])

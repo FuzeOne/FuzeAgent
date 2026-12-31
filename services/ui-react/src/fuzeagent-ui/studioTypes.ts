@@ -18,6 +18,7 @@ export type StudioNavSection =
   | 'personas'
   | 'skill-builder'
   | 'marketplace'
+  | 'providers'
   | 'escalations';
 
 export type StudioTabId = StudioNavSection;
@@ -128,6 +129,7 @@ export interface StudioAgent {
   templateId: string;
   imageTag: string;
   model: string;
+  providerId?: string;
   mountedBrainIds: string[];
   tools: string[];
   skills: string[];
@@ -140,6 +142,17 @@ export interface StudioAgent {
     ttlRemainingMin: number;
   };
   envConfig: AgentEnvConfiguration;
+}
+
+export interface StudioProvider {
+  id: string;
+  organization_id: string;
+  name: string;
+  provider_type: string;
+  model?: string | null;
+  credential_provider?: string | null;
+  base_url?: string | null;
+  enabled: boolean;
 }
 
 export const AVATAR_PALETTES: Array<[string, string, string]> = [
@@ -610,4 +623,8 @@ export const DEFAULT_STUDIO_AGENTS: StudioAgent[] = [
     },
   },
 ];
+
+DEFAULT_STUDIO_AGENTS.forEach((agent) => {
+  agent.providerId ??= 'openrouter-free';
+});
 
