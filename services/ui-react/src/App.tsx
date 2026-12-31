@@ -171,6 +171,18 @@ function hostFeatureEnabled(flag: string): boolean {
   }
 }
 
+function useHostFeatureRevision(): number {
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? (window as any).__FUZEFRONT__ : null;
+    const subscribe = bridge?.features?.subscribe;
+    if (typeof subscribe !== 'function') return;
+    const unsubscribe = subscribe(() => setRevision((value: number) => value + 1));
+    return typeof unsubscribe === 'function' ? () => unsubscribe() : undefined;
+  }, []);
+  return revision;
+}
+
 function FuzeAgentDashboard() {
   // Backend-hydrated state
   const [organizations, setOrganizations] = useState<Organization[]>([]);
@@ -213,6 +225,7 @@ function FuzeAgentDashboard() {
   const [chatPanelAgentId, setChatPanelAgentId] = useState<string | null>(null);
   const [envAgentId, setEnvAgentId] = useState<string>('python-dev');
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
+  const hostFeatureRevision = useHostFeatureRevision();
 
   // Modals & Notifications
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -242,7 +255,7 @@ function FuzeAgentDashboard() {
     if (section === 'marketplace') return marketplaceEnabled;
     const flag = OPTIONAL_TAB_FLAGS[section];
     return flag ? hostFeatureEnabled(flag) : false;
-  }, [marketplaceEnabled, skillBuilderEnabled]);
+  }, [hostFeatureRevision, marketplaceEnabled, skillBuilderEnabled]);
 
   const navigateTo = useCallback((section: StudioNavSection) => {
     if (sectionIsEnabled(section)) setActiveSection(section);
