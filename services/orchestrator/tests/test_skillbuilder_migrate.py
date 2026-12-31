@@ -1,7 +1,6 @@
 from contextlib import asynccontextmanager
 
 import pytest
-
 from services.orchestrator.skillbuilder_migrate import (
     SkillBuilderMigration,
     SkillBuilderMigrationRunner,
