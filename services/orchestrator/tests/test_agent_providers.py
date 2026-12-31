@@ -11,6 +11,8 @@ from fastapi import HTTPException
 import studio_router
 import studio_store
 
+PROVIDER_FIXTURE_VALUE = "provider-fixture-value"
+
 
 def _httpx_context(answer: str = "provider reply"):
     response = MagicMock()
@@ -57,7 +59,9 @@ def test_agent_chat_uses_its_assigned_provider_model(monkeypatch):
     monkeypatch.setattr(
         studio_router.integrations_store,
         "get_integration_secret",
-        AsyncMock(return_value={"secret": "sk-or-test", "auth_mode": "api_key"}),
+        AsyncMock(
+            return_value={"secret": PROVIDER_FIXTURE_VALUE, "auth_mode": "api_key"}
+        ),
     )
     context, client = _httpx_context("assigned route works")
     with patch("studio_router.httpx.AsyncClient", return_value=context):
