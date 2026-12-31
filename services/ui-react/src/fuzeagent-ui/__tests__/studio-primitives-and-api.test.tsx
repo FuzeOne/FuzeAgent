@@ -116,6 +116,20 @@ describe('studioApi Contract Alignment & useStudioState Hook', () => {
     vi.restoreAllMocks();
   });
 
+  it('scopes task status updates to the selected organization', async () => {
+    const patchSpy = vi.spyOn(studioHttp, 'patch').mockResolvedValueOnce({
+      data: { id: 'task-1', status: 'completed' },
+    });
+
+    await studioApi.updateTask('task-1', { status: 'completed' }, 'org-tenant-1');
+
+    expect(patchSpy).toHaveBeenCalledWith(
+      '/studio/tasks/task-1',
+      expect.objectContaining({ status: 'completed' }),
+      { params: { organization_id: 'org-tenant-1' } }
+    );
+  });
+
   it('posts sendChatMessage to /studio/chat/send with thread_id', async () => {
     const postSpy = vi.spyOn(studioHttp, 'post').mockResolvedValueOnce({
       data: {

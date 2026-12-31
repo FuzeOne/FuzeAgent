@@ -1,308 +1,289 @@
-import React, { useMemo, useCallback } from 'react'
-import { FiClock, FiCheckCircle, FiAlertCircle, FiUser } from 'react-icons/fi'
-import type { Task, Agent } from '../types'
-import { MultiAgentTaskOrchestration } from '../fuzeagent-ui/MultiAgentTaskOrchestration'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { AlertCircle, CheckCircle2, Clock3, LoaderCircle, Play, Plus, RefreshCw } from 'lucide-react'
+import {
+  studioApi,
+  type StudioTaskRecord,
+} from '../services/studioApi'
+
+type TaskAgent = { id: string; name: string }
 
 export interface TasksViewProps {
-  tasks?: Task[]
-  agents?: Agent[]
-  onTaskCreated?: (task: any) => void
+  organizationId: string
+  agents?: TaskAgent[]
 }
 
-const TasksView: React.FC<TasksViewProps> = React.memo(({ tasks = [], agents = [], onTaskCreated }) => {
-  const getStatusBadgeStyle = useCallback((status: string): React.CSSProperties => {
-    switch (status.toLowerCase()) {
-      case 'completed':
-        return {
-          backgroundColor: 'rgba(52, 211, 153, 0.14)',
-          color: '#34d399',
-          border: '1px solid rgba(52, 211, 153, 0.35)',
-        }
-      case 'in_progress':
-        return {
-          backgroundColor: 'rgba(41, 211, 230, 0.14)',
-          color: '#29d3e6',
-          border: '1px solid rgba(41, 211, 230, 0.35)',
-        }
-      case 'pending':
-        return {
-          backgroundColor: 'rgba(245, 166, 35, 0.14)',
-          color: '#f5a623',
-          border: '1px solid rgba(245, 166, 35, 0.35)',
-        }
-      case 'failed':
-        return {
-          backgroundColor: 'rgba(242, 107, 122, 0.14)',
-          color: '#f26b7a',
-          border: '1px solid rgba(242, 107, 122, 0.35)',
-        }
-      default:
-        return {
-          backgroundColor: 'var(--ff-bg-elevated, #141a26)',
-          color: 'var(--ff-text-secondary, #9fa9bc)',
-          border: '1px solid var(--ff-border, #232c3d)',
-        }
+const statusLabel: Record<string, string> = {
+  pending: 'Queued',
+  queued: 'Queued',
+  running: 'Running',
+  in_progress: 'Running',
+  completed: 'Completed',
+  failed: 'Failed',
+}
+
+function errorMessage(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'response' in error) {
+    const response = (error as { response?: { data?: { detail?: unknown } } }).response
+    if (typeof response?.data?.detail === 'string') return response.data.detail
+  }
+  return error instanceof Error ? error.message : 'The task could not be completed.'
+}
+
+const TasksView: React.FC<TasksViewProps> = ({ organizationId, agents = [] }) => {
+  const [tasks, setTasks] = useState<StudioTaskRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [runningTaskId, setRunningTaskId] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [title, setTitle] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [agentId, setAgentId] = useState('')
+
+  useEffect(() => {
+    if (!agentId && agents.length > 0) setAgentId(agents[0].id)
+  }, [agentId, agents])
+
+  const loadTasks = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true)
+    else setLoading(true)
+    setLoadError(null)
+    try {
+      const records = await studioApi.listTasks(organizationId)
+      setTasks(records)
+    } catch (error) {
+      setLoadError(errorMessage(error))
+    } finally {
+      setLoading(false)
+      setRefreshing(false)
     }
-  }, [])
+  }, [organizationId])
 
-  const getStatusIcon = useCallback((status: string) => {
-    switch (status.toLowerCase()) {
-      case 'completed':
-        return <FiCheckCircle className="w-4 h-4" style={{ color: '#34d399' }} />
-      case 'in_progress':
-        return (
-          <div
-            className="w-4 h-4 border-2 border-t-transparent rounded-full animate-spin"
-            style={{ borderColor: '#29d3e6', borderTopColor: 'transparent' }}
-          />
-        )
-      case 'pending':
-        return <FiClock className="w-4 h-4" style={{ color: '#f5a623' }} />
-      case 'failed':
-        return <FiAlertCircle className="w-4 h-4" style={{ color: '#f26b7a' }} />
-      default:
-        return <FiClock className="w-4 h-4" />
-    }
-  }, [])
+  useEffect(() => {
+    void loadTasks()
+  }, [loadTasks])
 
-  const getPriorityColor = useCallback((priority: number) => {
-    if (priority >= 8) return '#f26b7a'
-    if (priority >= 6) return '#f5a623'
-    if (priority >= 4) return '#29d3e6'
-    return 'var(--ff-text-secondary, #9fa9bc)'
-  }, [])
-
-  const agentMap = useMemo(() => {
-    return agents.reduce((map, agent) => {
-      map[agent.id] = agent.name
-      return map
-    }, {} as Record<string, string>)
-  }, [agents])
-
-  const getAgentName = useCallback(
-    (agentId: string) => {
-      return agentMap[agentId] || 'fastapi-ml-agent-prod'
-    },
-    [agentMap]
+  const sortedTasks = useMemo(
+    () => [...tasks].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)),
+    [tasks]
   )
 
-  const sortedTasks = useMemo(() => {
-    return [...tasks].sort(
-      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-    )
-  }, [tasks])
+  const counts = useMemo(() => ({
+    queued: tasks.filter((task) => ['pending', 'queued'].includes(task.status)).length,
+    running: tasks.filter((task) => ['running', 'in_progress'].includes(task.status)).length,
+    completed: tasks.filter((task) => task.status === 'completed').length,
+    failed: tasks.filter((task) => task.status === 'failed').length,
+  }), [tasks])
+
+  const createTask = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!title.trim() || !prompt.trim() || !agentId) return
+
+    setSaving(true)
+    setActionError(null)
+    try {
+      const agent = agents.find((item) => item.id === agentId)
+      const task = await studioApi.createTask({
+        title: title.trim(),
+        description: prompt.trim(),
+        organization_id: organizationId,
+        agentId,
+        assignedAgentId: agentId,
+        assignedAgentName: agent?.name || agentId,
+        assignedPods: [agentId],
+        status: 'pending',
+        progress: 0,
+        logs: [],
+      })
+      setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)])
+      setTitle('')
+      setPrompt('')
+    } catch (error) {
+      setActionError(`Task was not saved: ${errorMessage(error)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const runTask = async (task: StudioTaskRecord) => {
+    const assignedAgentId = task.assignedAgentId || (task as StudioTaskRecord & { agentId?: string }).agentId
+    if (!assignedAgentId || runningTaskId) return
+
+    setRunningTaskId(task.id)
+    setActionError(null)
+    const now = new Date().toISOString()
+    const startedLog = `[${now}] Sent to ${task.assignedAgentName || assignedAgentId} as a plain model chat request.`
+
+    try {
+      const running = await studioApi.updateTask(task.id, {
+        status: 'in_progress',
+        progress: 10,
+        errorMessage: '',
+        logs: [...(task.logs || []), startedLog],
+      }, organizationId)
+      setTasks((current) => current.map((item) => item.id === task.id ? running : item))
+
+      const response = await studioApi.sendPlainAgentChatMessage(
+        assignedAgentId,
+        `Task: ${task.title}\n\n${task.description}\n\nProvide your result in this reply. Do not claim to use tools, skills, or external systems.`,
+        organizationId
+      )
+      const result = response.reply_message?.content || 'The agent returned an empty response.'
+      const completed = await studioApi.updateTask(task.id, {
+        status: 'completed',
+        progress: 100,
+        result,
+        errorMessage: '',
+        logs: [...(running.logs || []), `[${new Date().toISOString()}] Agent response saved.`],
+      }, organizationId)
+      setTasks((current) => current.map((item) => item.id === task.id ? completed : item))
+    } catch (error) {
+      const message = errorMessage(error)
+      setActionError(`Task failed: ${message}`)
+      try {
+        const failed = await studioApi.updateTask(task.id, {
+          status: 'failed',
+          errorMessage: message,
+          logs: [...(task.logs || []), `[${new Date().toISOString()}] Failed: ${message}`],
+        }, organizationId)
+        setTasks((current) => current.map((item) => item.id === task.id ? failed : item))
+      } catch {
+        setActionError(`Task failed and its status could not be saved: ${message}`)
+      }
+    } finally {
+      setRunningTaskId(null)
+    }
+  }
+
+  const badgeStyle = (status: string): React.CSSProperties => {
+    const tone = status === 'completed'
+      ? ['#34d399', 'rgba(52, 211, 153, .12)']
+      : status === 'failed'
+        ? ['#f26b7a', 'rgba(242, 107, 122, .12)']
+        : ['#e7b65c', 'rgba(231, 182, 92, .12)']
+    return {
+      color: tone[0],
+      background: tone[1],
+      border: `1px solid ${tone[0]}55`,
+      borderRadius: 999,
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 6,
+      padding: '4px 9px',
+      fontSize: 12,
+      fontWeight: 650,
+    }
+  }
 
   return (
-    <div
-      style={
-        {
-          '--ff-bg-base': 'var(--bg-primary, #0f131c)',
-          '--ff-bg-surface': 'var(--bg-secondary, #0b0e15)',
-          '--ff-bg-elevated': 'var(--bg-tertiary, #141a26)',
-          '--ff-border': 'var(--border-color, #232c3d)',
-          '--ff-text-primary': 'var(--text-primary, #e7ecf5)',
-          '--ff-text-secondary': 'var(--text-secondary, #9fa9bc)',
-          '--ff-accent': 'var(--accent-color, #6e5cff)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '24px',
-        } as React.CSSProperties
-      }
-    >
-      {/* Flow 06 Multi-Agent Task Assignment & Orchestration Studio */}
-      <MultiAgentTaskOrchestration
-        tasks={tasks}
-        agents={agents}
-        onTaskCreated={onTaskCreated}
-      />
-
-      {/* Synchronized Squad Task Ledger when tasks prop is populated */}
-      {sortedTasks.length > 0 && (
-        <div
-          className="panel"
-          style={{
-            backgroundColor: 'var(--ff-bg-surface)',
-            border: '1px solid var(--ff-border)',
-            borderRadius: '12px',
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              padding: '12px 18px',
-              borderBottom: '1px solid var(--ff-border)',
-              backgroundColor: 'var(--ff-bg-elevated)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-            }}
-          >
-            <span
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                color: 'var(--ff-text-primary)',
-              }}
-            >
-              Squad Task Ledger ({sortedTasks.length})
-            </span>
-            <span
-              style={{
-                fontFamily: 'var(--font-mono, monospace)',
-                fontSize: '11px',
-                color: 'var(--ff-text-secondary)',
-              }}
-            >
-              Synced with Orchestrator
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="min-w-full" style={{ borderCollapse: 'collapse', width: '100%' }}>
-              <thead>
-                <tr
-                  style={{
-                    borderBottom: '1px solid var(--ff-border)',
-                    backgroundColor: 'var(--ff-bg-base)',
-                  }}
-                >
-                  <th
-                    className="text-left py-3 px-4 font-medium"
-                    style={{ fontSize: '11px', color: 'var(--ff-text-secondary)' }}
-                  >
-                    Task
-                  </th>
-                  <th
-                    className="text-left py-3 px-4 font-medium"
-                    style={{ fontSize: '11px', color: 'var(--ff-text-secondary)' }}
-                  >
-                    Status
-                  </th>
-                  <th
-                    className="text-left py-3 px-4 font-medium"
-                    style={{ fontSize: '11px', color: 'var(--ff-text-secondary)' }}
-                  >
-                    Assigned To
-                  </th>
-                  <th
-                    className="text-left py-3 px-4 font-medium"
-                    style={{ fontSize: '11px', color: 'var(--ff-text-secondary)' }}
-                  >
-                    Priority
-                  </th>
-                  <th
-                    className="text-left py-3 px-4 font-medium"
-                    style={{ fontSize: '11px', color: 'var(--ff-text-secondary)' }}
-                  >
-                    Created
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedTasks.map((task) => (
-                  <tr
-                    key={task.id}
-                    style={{
-                      borderBottom: '1px solid var(--ff-border)',
-                      color: 'var(--ff-text-primary)',
-                    }}
-                  >
-                    <td className="py-3 px-4">
-                      <div>
-                        <p
-                          style={{
-                            fontWeight: 600,
-                            fontSize: '13px',
-                            margin: 0,
-                            color: 'var(--ff-text-primary)',
-                          }}
-                        >
-                          {task.title}
-                        </p>
-                        <p
-                          style={{
-                            fontSize: '12px',
-                            color: 'var(--ff-text-secondary)',
-                            margin: '2px 0 4px',
-                          }}
-                        >
-                          {task.description}
-                        </p>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            padding: '2px 8px',
-                            fontSize: '10px',
-                            fontFamily: 'var(--font-mono, monospace)',
-                            backgroundColor: 'var(--ff-bg-elevated)',
-                            color: 'var(--ff-text-secondary)',
-                            borderRadius: '4px',
-                            border: '1px solid var(--ff-border)',
-                          }}
-                        >
-                          {(task.type || 'orchestration').replace('_', ' ')}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
-                        {getStatusIcon(task.status)}
-                        <span
-                          style={{
-                            ...getStatusBadgeStyle(task.status),
-                            padding: '2px 8px',
-                            borderRadius: '9999px',
-                            fontSize: '11px',
-                            fontFamily: 'var(--font-mono, monospace)',
-                            fontWeight: 600,
-                          }}
-                        >
-                          {task.status.replace('_', ' ')}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
-                        <FiUser
-                          className="w-4 h-4"
-                          style={{ color: 'var(--ff-text-secondary)' }}
-                        />
-                        <span style={{ fontSize: '12px', color: 'var(--ff-text-primary)' }}>
-                          {task.assigned_agent_name || getAgentName(task.assigned_to)}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span
-                        style={{
-                          fontFamily: 'var(--font-mono, monospace)',
-                          fontWeight: 700,
-                          fontSize: '12px',
-                          color: getPriorityColor(task.priority),
-                        }}
-                      >
-                        P{task.priority}
-                      </span>
-                    </td>
-                    <td
-                      className="py-3 px-4"
-                      style={{ fontSize: '11px', color: 'var(--ff-text-secondary)' }}
-                    >
-                      {new Date(task.created_at).toLocaleDateString()}
-                      <br />
-                      <span style={{ fontSize: '10px', opacity: 0.75 }}>
-                        {new Date(task.created_at).toLocaleTimeString()}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+    <section className="fa-tasks-view" style={{ display: 'grid', gap: 20, maxWidth: 1180, margin: '0 auto' }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+        <div>
+          <p style={{ margin: '0 0 5px', color: 'var(--fa-text-secondary)', fontSize: 12 }}>TASK ORCHESTRATION</p>
+          <h1 style={{ margin: 0, color: 'var(--fa-text-primary)', fontSize: 24 }}>Tasks</h1>
+          <p style={{ margin: '7px 0 0', color: 'var(--fa-text-secondary)', fontSize: 14 }}>
+            Assign a request to an agent and track its saved response.
+          </p>
         </div>
-      )}
-    </div>
+        <button className="fa-btn" type="button" onClick={() => void loadTasks(true)} disabled={refreshing || loading}>
+          <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
+          Refresh
+        </button>
+      </header>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: 10 }}>
+        {([
+          ['Queued', counts.queued], ['Running', counts.running], ['Completed', counts.completed], ['Failed', counts.failed],
+        ] as const).map(([label, count]) => (
+          <div className="fa-card" key={label} style={{ padding: '13px 15px' }}>
+            <div style={{ color: 'var(--fa-text-secondary)', fontSize: 12 }}>{label}</div>
+            <div style={{ color: 'var(--fa-text-primary)', fontSize: 22, fontWeight: 700, marginTop: 4 }}>{count}</div>
+          </div>
+        ))}
+      </div>
+
+      <form className="fa-card" onSubmit={(event) => void createTask(event)} style={{ padding: 18, display: 'grid', gap: 13 }}>
+        <div>
+          <h2 style={{ margin: 0, color: 'var(--fa-text-primary)', fontSize: 16 }}>New task</h2>
+          <p style={{ margin: '4px 0 0', color: 'var(--fa-text-secondary)', fontSize: 12 }}>
+            Runs as one plain model response in the selected agent chat. No tools or skills are invoked.
+          </p>
+        </div>
+        <label style={{ display: 'grid', gap: 6, color: 'var(--fa-text-secondary)', fontSize: 13 }}>
+          Task title
+          <input className="fa-input" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} required placeholder="Summarize the latest deployment status" />
+        </label>
+        <label style={{ display: 'grid', gap: 6, color: 'var(--fa-text-secondary)', fontSize: 13 }}>
+          Instructions
+          <textarea className="fa-input" value={prompt} onChange={(event) => setPrompt(event.target.value)} required rows={4} maxLength={10000} placeholder="Describe the result you want from the agent…" style={{ resize: 'vertical' }} />
+        </label>
+        <div style={{ display: 'flex', alignItems: 'end', gap: 12, flexWrap: 'wrap' }}>
+          <label style={{ display: 'grid', gap: 6, flex: '1 1 240px', color: 'var(--fa-text-secondary)', fontSize: 13 }}>
+            Assign to agent
+            <select className="fa-input" value={agentId} onChange={(event) => setAgentId(event.target.value)} required disabled={agents.length === 0}>
+              {agents.length === 0 ? <option value="">No agents available</option> : agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+            </select>
+          </label>
+          <button className="fa-btn fa-btn-primary" type="submit" disabled={saving || agents.length === 0 || !title.trim() || !prompt.trim()}>
+            {saving ? <LoaderCircle size={15} className="animate-spin" /> : <Plus size={15} />}
+            {saving ? 'Saving…' : 'Queue task'}
+          </button>
+        </div>
+        {actionError && <p role="alert" style={{ color: '#f26b7a', margin: 0, fontSize: 13 }}>{actionError}</p>}
+      </form>
+
+      <section aria-label="Task queue" style={{ display: 'grid', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <h2 style={{ margin: 0, color: 'var(--fa-text-primary)', fontSize: 16 }}>Task queue</h2>
+          <span style={{ color: 'var(--fa-text-secondary)', fontSize: 12 }}>{tasks.length} saved</span>
+        </div>
+        {loading ? (
+          <div className="fa-card" style={{ padding: 18, color: 'var(--fa-text-secondary)' }}>Loading saved tasks…</div>
+        ) : loadError ? (
+          <div className="fa-card" role="alert" style={{ padding: 18, color: '#f26b7a' }}>Tasks could not be loaded: {loadError}</div>
+        ) : sortedTasks.length === 0 ? (
+          <div className="fa-card" style={{ padding: 22, color: 'var(--fa-text-secondary)' }}>No tasks yet. Queue one above to get started.</div>
+        ) : sortedTasks.map((task) => {
+          const status = task.status === 'running' ? 'in_progress' : task.status
+          const taskAgentId = task.assignedAgentId || (task as StudioTaskRecord & { agentId?: string }).agentId
+          const agentName = task.assignedAgentName || agents.find((agent) => agent.id === taskAgentId)?.name || taskAgentId || 'Unassigned'
+          const isBusy = runningTaskId === task.id
+          const executionTimedOut = status === 'in_progress'
+            && Number.isFinite(Date.parse(task.updatedAt))
+            && Date.now() - Date.parse(task.updatedAt) > 120_000
+          return (
+            <article className="fa-card" key={task.id} style={{ padding: 16, display: 'grid', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <div style={{ minWidth: 0, flex: '1 1 280px' }}>
+                  <h3 style={{ color: 'var(--fa-text-primary)', fontSize: 15, margin: 0, overflowWrap: 'anywhere' }}>{task.title}</h3>
+                  <p style={{ color: 'var(--fa-text-secondary)', fontSize: 13, margin: '6px 0 0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{task.description}</p>
+                </div>
+                <span style={badgeStyle(status)}>
+                  {status === 'completed' ? <CheckCircle2 size={13} /> : status === 'failed' ? <AlertCircle size={13} /> : status === 'in_progress' ? <LoaderCircle size={13} className="animate-spin" /> : <Clock3 size={13} />}
+                  {statusLabel[status] || status}
+                </span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderTop: '1px solid var(--fa-border)', paddingTop: 10 }}>
+                <span style={{ color: 'var(--fa-text-secondary)', fontSize: 12 }}>Assigned to <strong style={{ color: 'var(--fa-text-primary)' }}>{agentName}</strong></span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <time style={{ color: 'var(--fa-text-secondary)', fontSize: 11 }} dateTime={task.createdAt}>{new Date(task.createdAt).toLocaleString()}</time>
+                  {status === 'pending' || status === 'queued' || status === 'failed' || executionTimedOut ? (
+                    <button type="button" className="fa-btn fa-btn-primary" onClick={() => void runTask(task)} disabled={Boolean(runningTaskId) || !taskAgentId}>
+                      {isBusy ? <LoaderCircle size={14} className="animate-spin" /> : status === 'failed' || executionTimedOut ? <RefreshCw size={14} /> : <Play size={14} />}
+                      {status === 'failed' || executionTimedOut ? 'Retry' : 'Run'}
+                    </button>
+                  ) : status === 'in_progress' ? <span style={{ color: 'var(--fa-text-secondary)', fontSize: 12 }}>Waiting for response…</span> : null}
+                </span>
+              </div>
+              {task.result && <details><summary style={{ cursor: 'pointer', color: 'var(--fa-text-primary)', fontSize: 13, fontWeight: 600 }}>Agent result</summary><div style={{ marginTop: 8, padding: 12, borderRadius: 8, background: 'var(--fa-bg-subtle, rgba(255,255,255,.04))', color: 'var(--fa-text-primary)', fontSize: 13, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{task.result}</div></details>}
+              {task.errorMessage && <div role="alert" style={{ color: '#f26b7a', fontSize: 12 }}>Last error: {task.errorMessage}</div>}
+            </article>
+          )
+        })}
+      </section>
+    </section>
   )
-})
+}
 
 export default TasksView

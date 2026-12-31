@@ -64,7 +64,7 @@ import type {
   StudioNavSection,
   StudioProject,
 } from './fuzeagent-ui';
-import type { Agent, Task, AgentTemplate, Organization, Team } from './types';
+import type { AgentTemplate, Organization, Team } from './types';
 
 const NAV_META: Record<
   StudioNavSection,
@@ -176,8 +176,6 @@ function FuzeAgentDashboard() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [currentOrganization, setCurrentOrganization] = useState<Organization | null>(null);
   const [currentTeam, setCurrentTeam] = useState<Team | null>(null);
-  const [apiAgents, setApiAgents] = useState<Agent[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
 
   // Studio 3.0 Unified Backend-Hydrated State (PostgreSQL via /api/studio/bootstrap)
@@ -185,7 +183,6 @@ function FuzeAgentDashboard() {
     squads,
     humans,
     agents: studioAgents,
-    tasks: studioTasks,
     projects,
     backendConnected,
     syncing: studioSyncing,
@@ -355,16 +352,14 @@ function FuzeAgentDashboard() {
   const loadData = useCallback(async () => {
     try {
       setRefreshing(true);
-      const [orgsRes, tmplsRes, tasksRes] = await Promise.allSettled([
+      const [orgsRes, tmplsRes] = await Promise.allSettled([
         api.hierarchy.get('/organizations'),
         api.orchestrator.get('/templates').then((res: any) => (Array.isArray(res) ? res : res?.templates || [])),
-        api.orchestrator.get('/tasks'),
         refreshStudio(),
       ]);
 
       const fetchedOrgs: Organization[] = orgsRes.status === 'fulfilled' && Array.isArray(orgsRes.value) ? orgsRes.value : [];
       const fetchedTemplates: AgentTemplate[] = tmplsRes.status === 'fulfilled' && Array.isArray(tmplsRes.value) ? tmplsRes.value : [];
-      const fetchedTasks: Task[] = tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value) ? tasksRes.value : [];
 
       if (fetchedOrgs.length > 0) {
         setOrganizations(fetchedOrgs);
@@ -375,12 +370,6 @@ function FuzeAgentDashboard() {
           if (Array.isArray(fetchedTeams)) {
             const team = currentTeam || fetchedTeams[0] || null;
             if (!currentTeam && team) setCurrentTeam(team);
-            if (team) {
-              const fetchedAgents: Agent[] = await api.hierarchy.get(`/agents?team_id=${team.id}`);
-              if (Array.isArray(fetchedAgents)) {
-                setApiAgents(fetchedAgents);
-              }
-            }
           }
         } catch {
           // graceful offline fallback
@@ -388,7 +377,6 @@ function FuzeAgentDashboard() {
       }
 
       if (fetchedTemplates.length > 0) setTemplates(fetchedTemplates);
-      if (fetchedTasks.length > 0) setTasks(fetchedTasks);
     } catch {
       // Studio operates seamlessly with default/persisted fleet when APIs are offline
     } finally {
@@ -604,27 +592,6 @@ function FuzeAgentDashboard() {
 
   const navGroups = allNavGroups.map(group => ({ ...group, items: group.items.filter(item => sectionIsEnabled(item.id)) }))
     .filter(group => group.items.length > 0);
-
-  const legacyAgentsForTasks = useMemo<Agent[]>(() => {
-    if (apiAgents.length > 0) return apiAgents;
-    return studioAgents.map((a) => ({
-      id: a.id,
-      team_id: a.squadId,
-      name: `${a.humanName} (${a.roleTitle})`,
-      role: a.roleTitle,
-      type: a.functionalDomain,
-      template_id: a.templateId,
-      status: a.status === 'executing' ? 'busy' : a.status === 'active' ? 'active' : 'inactive',
-      config: {
-        model: a.model,
-        tools: a.tools,
-        skills: a.skills,
-      },
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      team_name: a.squadName,
-    }));
-  }, [apiAgents, studioAgents]);
 
   const chatPanelAgent = useMemo(() => {
     if (!chatPanelAgentId) return null;
@@ -1003,37 +970,8 @@ function FuzeAgentDashboard() {
           {activeSection === 'providers' && <ProvidersTab organizationId={currentOrganization?.id || 'org_default'} agents={studioAgents} />}
           {activeSection === 'tasks' && (
             <TasksView
-              tasks={
-                tasks.length > 0
-                  ? tasks
-                  : studioTasks.map((t): Task => ({
-                      id: t.id,
-                      title: t.title,
-                      description: t.description,
-                      type: t.executionMode || 'orchestrated',
-                      assigned_to: t.assignedAgentId || t.assignedPods[0] || 'orchestrator',
-                      assigned_agent_name:
-                        t.assignedAgentName || t.assignedPods[0] || 'FuzeAgent Orchestrator',
-                      status:
-                        t.status === 'running'
-                          ? 'in_progress'
-                          : t.status === 'queued'
-                            ? 'pending'
-                            : t.status === 'completed' || t.status === 'failed' || t.status === 'pending'
-                              ? t.status
-                              : 'in_progress',
-                      priority:
-                        t.priority === 'CRITICAL'
-                          ? 10
-                          : t.priority === 'HIGH'
-                            ? 8
-                            : t.priority === 'LOW'
-                              ? 2
-                              : 5,
-                      created_at: t.createdAt,
-                    }))
-              }
-              agents={legacyAgentsForTasks}
+              organizationId={currentOrganization?.id || 'org_default'}
+              agents={studioAgents.map((agent) => ({ id: agent.id, name: agent.humanName }))}
             />
           )}
           {activeSection === 'sandboxes' && <SandboxesView />}
