@@ -553,6 +553,29 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
             const squad = squadMap.get(agent.squadId);
             const statusAccentColor = getStatusAccentColor(agent.status);
             const palette = AVATAR_PALETTES[agent.paletteIndex % AVATAR_PALETTES.length];
+            const assignedProvider = providerById.get(agent.providerId || '');
+            const providerLabel = providersState === 'loading'
+              ? 'Provider loading…'
+              : providersState === 'error'
+                ? 'Provider status unavailable'
+                : !assignedProvider
+                  ? agent.providerId
+                    ? `Unknown provider · ${agent.providerId}`
+                    : 'Provider unassigned'
+                  : `${assignedProvider.name} · ${assignedProvider.model || 'Model not configured'}${assignedProvider.enabled ? '' : ' · Not configured'}`;
+            const providerAccessibleLabel = providersState === 'loading'
+              ? 'Chat provider: loading'
+              : providersState === 'error'
+                ? 'Chat provider status unavailable'
+                : !assignedProvider
+                  ? agent.providerId
+                    ? `Chat provider unavailable: ${agent.providerId}`
+                    : 'Chat provider unassigned'
+                  : `Chat provider: ${assignedProvider.name}, ${assignedProvider.model || 'model not configured'}${assignedProvider.enabled ? '' : ', not configured'}`;
+            const providerTone = providersState === 'error' ||
+              (providersState === 'ready' && (!assignedProvider || !assignedProvider.enabled))
+              ? 'warning'
+              : 'accent';
 
             const combinedCapabilities = [
               ...agent.skills.map((s) => ({
@@ -917,21 +940,9 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     </div>
 
                     <div
-                      className={`fa-chip ${providersState === 'error' ? 'warning' : 'accent'}`}
-                      aria-label={(() => {
-                        if (providersState === 'loading') return 'Chat provider: loading';
-                        if (providersState === 'error') return 'Chat provider status unavailable';
-                        const provider = providerById.get(agent.providerId || '');
-                        if (!provider) return agent.providerId ? `Chat provider unavailable: ${agent.providerId}` : 'Chat provider unassigned';
-                        return `Chat provider: ${provider.name}, ${provider.model || 'model not configured'}${provider.enabled ? '' : ', not configured'}`;
-                      })()}
-                      title={(() => {
-                        if (providersState === 'loading') return 'Loading assigned chat provider';
-                        if (providersState === 'error') return 'Provider assignments could not be loaded';
-                        const provider = providerById.get(agent.providerId || '');
-                        if (!provider) return agent.providerId ? `Unknown provider: ${agent.providerId}` : 'No provider assigned';
-                        return `${provider.name} · ${provider.model || 'Model not configured'}${provider.enabled ? '' : ' · Not configured'}`;
-                      })()}
+                      className={`fa-chip ${providerTone}`}
+                      aria-label={providerAccessibleLabel}
+                      title={providerAccessibleLabel}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -943,15 +954,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     >
                       <Cpu size={11} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {providersState === 'loading'
-                          ? 'Provider loading…'
-                          : providersState === 'error'
-                            ? 'Provider status unavailable'
-                            : (() => {
-                                const provider = providerById.get(agent.providerId || '');
-                                if (!provider) return agent.providerId ? `Unknown provider · ${agent.providerId}` : 'Provider unassigned';
-                                return `${provider.name} · ${provider.model || 'Model not configured'}${provider.enabled ? '' : ' · Not configured'}`;
-                              })()}
+                        {providerLabel}
                       </span>
                     </div>
 
