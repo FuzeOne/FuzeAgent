@@ -921,6 +921,7 @@ function FuzeAgentDashboard() {
 
           {activeSection === 'agents' && (
             <AgentsGridView
+              organizationId={currentOrganization?.id || 'org_default'}
               agents={studioAgents}
               humans={humans}
               squads={squads}

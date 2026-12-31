@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Brain,
@@ -21,10 +21,13 @@ import {
 } from 'lucide-react';
 import { AVATAR_PALETTES } from './studioTypes';
 import type { HumanCounterpart, StudioAgent, StudioSquad } from './studioTypes';
+import type { StudioProvider } from './studioTypes';
+import { studioApi } from '../services/studioApi';
 import { AgentAvatar, EmptyState, KpiCard, StatusBadge } from './components';
 import './studio.css';
 
 export interface AgentsGridViewProps {
+  organizationId?: string;
   agents: StudioAgent[];
   humans: HumanCounterpart[];
   squads: StudioSquad[];
@@ -94,6 +97,7 @@ function getHumanStatusColor(status: HumanCounterpart['status']): string {
 }
 
 export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
+  organizationId = 'org_default',
   agents,
   humans,
   squads,
@@ -107,6 +111,28 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSquadId, setSelectedSquadId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [providers, setProviders] = useState<StudioProvider[]>([]);
+  const [providersState, setProvidersState] = useState<'loading' | 'ready' | 'error'>('loading');
+
+  useEffect(() => {
+    let live = true;
+    setProvidersState('loading');
+    void studioApi.listProviders(organizationId).then((items) => {
+      if (!live) return;
+      setProviders(items);
+      setProvidersState('ready');
+    }).catch(() => {
+      if (!live) return;
+      setProviders([]);
+      setProvidersState('error');
+    });
+    return () => { live = false; };
+  }, [organizationId]);
+
+  const providerById = useMemo(
+    () => new Map(providers.map((provider) => [provider.id, provider])),
+    [providers]
+  );
 
   const humanMap = useMemo(() => {
     const map = new Map<string, HumanCounterpart>();
@@ -527,6 +553,29 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
             const squad = squadMap.get(agent.squadId);
             const statusAccentColor = getStatusAccentColor(agent.status);
             const palette = AVATAR_PALETTES[agent.paletteIndex % AVATAR_PALETTES.length];
+            const assignedProvider = providerById.get(agent.providerId || '');
+            const providerLabel = providersState === 'loading'
+              ? 'Provider loading…'
+              : providersState === 'error'
+                ? 'Provider status unavailable'
+                : !assignedProvider
+                  ? agent.providerId
+                    ? `Unknown provider · ${agent.providerId}`
+                    : 'Provider unassigned'
+                  : `${assignedProvider.name} · ${assignedProvider.model || 'Model not configured'}${assignedProvider.enabled ? '' : ' · Not configured'}`;
+            const providerAccessibleLabel = providersState === 'loading'
+              ? 'Chat provider: loading'
+              : providersState === 'error'
+                ? 'Chat provider status unavailable'
+                : !assignedProvider
+                  ? agent.providerId
+                    ? `Chat provider unavailable: ${agent.providerId}`
+                    : 'Chat provider unassigned'
+                  : `Chat provider: ${assignedProvider.name}, ${assignedProvider.model || 'model not configured'}${assignedProvider.enabled ? '' : ', not configured'}`;
+            const providerTone = providersState === 'error' ||
+              (providersState === 'ready' && (!assignedProvider || !assignedProvider.enabled))
+              ? 'warning'
+              : 'accent';
 
             const combinedCapabilities = [
               ...agent.skills.map((s) => ({
@@ -855,7 +904,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                       </span>
                     </div>
 
-                    {/* LLM Model + Clickable Mounted Brains */}
+                    {/* Agent environment model + Clickable Mounted Brains */}
                     <div
                       style={{
                         display: 'flex',
@@ -866,7 +915,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     >
                       <span
                         className="fa-chip accent fa-mono"
-                        title={`LLM Model: ${agent.model}`}
+                        title={`Environment model: ${agent.model}`}
                       >
                         <Sparkles size={11} />
                         <span>{shortenModelName(agent.model)}</span>
@@ -888,6 +937,25 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                           {agent.mountedBrainIds.length === 1 ? 'Brain' : 'Brains'}
                         </span>
                       </button>
+                    </div>
+
+                    <div
+                      className={`fa-chip ${providerTone}`}
+                      aria-label={providerAccessibleLabel}
+                      title={providerAccessibleLabel}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        width: 'fit-content',
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <Cpu size={11} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {providerLabel}
+                      </span>
                     </div>
 
                     {/* Tool & Skill Chips (first 4 + N more) */}

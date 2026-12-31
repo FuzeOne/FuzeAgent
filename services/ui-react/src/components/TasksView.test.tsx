@@ -41,7 +41,7 @@ describe('TasksView', () => {
 
     expect(await screen.findByText('Summarize release notes')).toBeTruthy()
     expect(screen.getAllByText('Queued').length).toBeGreaterThan(0)
-    expect(studioApi.listTasks).toHaveBeenCalledWith('org-1')
+    expect(studioApi.listTasks).toHaveBeenCalledWith('org-1', false)
   })
 
   it('saves a task before showing it in the queue', async () => {
@@ -58,9 +58,10 @@ describe('TasksView', () => {
       title: 'Check API',
       description: 'Review the API contract.',
       organization_id: 'org-1',
-      agentId: 'agent-1',
+      assignedPods: [],
       status: 'pending',
     }))
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty('agentId')
   })
 
   it('runs one plain chat request and persists the completed result', async () => {

@@ -63,18 +63,22 @@ def test_agent_chat_uses_its_assigned_provider_model(monkeypatch):
             return_value={"secret": PROVIDER_FIXTURE_VALUE, "auth_mode": "api_key"}
         ),
     )
-    context, client = _httpx_context("assigned route works")
-    with patch("studio_router.httpx.AsyncClient", return_value=context):
-        answer = asyncio.run(
-            studio_router._plain_agent_model_completion(
-                "org-test",
-                {"id": "agent-test", "providerId": "openrouter-free"},
-                [{"role": "user", "content": "Reply briefly."}],
-            )
+    completion = AsyncMock(return_value="assigned route works")
+    monkeypatch.setattr(studio_router, "_openrouter_free_chat_completion", completion)
+    answer = asyncio.run(
+        studio_router._plain_agent_model_completion(
+            "org-test",
+            {"id": "agent-test", "providerId": "openrouter-free"},
+            [{"role": "user", "content": "Reply briefly."}],
         )
+    )
 
     assert answer == "assigned route works"
-    assert client.post.await_args.kwargs["json"]["model"] == "openrouter/free"
+    completion.assert_awaited_once_with(
+        PROVIDER_FIXTURE_VALUE,
+        [{"role": "user", "content": "Reply briefly."}],
+        model="openrouter/free",
+    )
 
 
 def test_unconfigured_default_provider_fails_closed_without_calling_chat_api(
@@ -136,3 +140,101 @@ def test_agent_env_update_persists_provider_assignment(monkeypatch):
 
     assert updated["providerId"] == "openrouter-free"
     studio_store._upsert_entity.assert_awaited_once()
+
+
+def test_provider_connection_test_returns_only_safe_metadata(monkeypatch):
+    monkeypatch.setattr(
+        studio_router.studio_store,
+        "get_provider",
+        AsyncMock(
+            return_value={
+                "id": "openrouter-free",
+                "name": "OpenRouter Free",
+                "model": "openrouter/free",
+                "enabled": True,
+            }
+        ),
+    )
+    completion = AsyncMock(return_value=PROVIDER_FIXTURE_VALUE)
+    monkeypatch.setattr(studio_router, "_plain_agent_model_completion", completion)
+
+    result = asyncio.run(
+        studio_router.test_provider_connection("openrouter-free", "org-test")
+    )
+
+    assert result["ok"] is True
+    assert result["provider_id"] == "openrouter-free"
+    assert result["model"] == "openrouter/free"
+    assert result["latency_ms"] >= 0
+    assert "secret" not in result
+    assert PROVIDER_FIXTURE_VALUE not in str(result)
+    completion.assert_awaited_once_with(
+        "org-test",
+        {"id": "provider-connection-test", "providerId": "openrouter-free"},
+        [
+            {
+                "role": "user",
+                "content": "Reply with exactly: FuzeAgent provider connection OK.",
+            }
+        ],
+    )
+
+
+def test_provider_connection_test_returns_404_for_missing_provider(monkeypatch):
+    monkeypatch.setattr(
+        studio_router.studio_store,
+        "get_provider",
+        AsyncMock(return_value=None),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(studio_router.test_provider_connection("missing", "org-test"))
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Provider not found."
+
+
+@pytest.mark.parametrize(
+    ("provider", "secret", "expected_detail"),
+    [
+        (
+            {"id": "default", "provider_type": "default", "enabled": False},
+            None,
+            "The assigned chat provider is not configured.",
+        ),
+        (
+            {
+                "id": "openrouter-free",
+                "provider_type": "openrouter",
+                "credential_provider": "openrouter",
+                "model": "openrouter/free",
+                "enabled": True,
+            },
+            None,
+            "A supported OpenRouter API key is not connected for this organization.",
+        ),
+    ],
+)
+def test_provider_connection_test_reports_unavailable_configuration(
+    monkeypatch, provider, secret, expected_detail
+):
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(
+        studio_router.studio_store,
+        "get_provider",
+        AsyncMock(return_value=provider),
+    )
+    secret_lookup = AsyncMock(return_value=secret)
+    monkeypatch.setattr(
+        studio_router.integrations_store, "get_integration_secret", secret_lookup
+    )
+    context, client = _httpx_context()
+    with patch("studio_router.httpx.AsyncClient", return_value=context):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(
+                studio_router.test_provider_connection(provider["id"], "org-test")
+            )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == expected_detail
+    client.post.assert_not_awaited()
