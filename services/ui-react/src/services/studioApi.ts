@@ -87,6 +87,8 @@ export interface StudioTaskRecord {
   progress: number;
   branch?: string;
   logs: string[];
+  result?: string;
+  errorMessage?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -272,6 +274,10 @@ export interface CreateStudioTaskPayload {
   assignedPods?: string[];
   assignedAgentId?: string;
   assignedAgentName?: string;
+  agentId?: string;
+  status?: StudioTaskRecord['status'];
+  progress?: number;
+  logs?: string[];
   branch?: string;
   organization_id?: string;
 }
@@ -825,7 +831,8 @@ export const studioApi = {
 
   async updateTask(
     taskId: string,
-    patch: Partial<StudioTaskRecord>
+    patch: Partial<StudioTaskRecord>,
+    organizationId = 'org_default'
   ): Promise<StudioTaskRecord> {
     const normalizedPatch = {
       ...patch,
@@ -833,7 +840,8 @@ export const studioApi = {
     };
     const res = await studioHttp.patch<StudioTaskRecord | { task: StudioTaskRecord }>(
       `/studio/tasks/${encodeURIComponent(taskId)}`,
-      normalizedPatch
+      normalizedPatch,
+      { params: { organization_id: organizationId } }
     );
     return 'task' in res.data ? res.data.task : res.data;
   },
