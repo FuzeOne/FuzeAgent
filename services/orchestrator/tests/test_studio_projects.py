@@ -52,6 +52,36 @@ class _InMemoryStudioDB:
         insert_match = re.match(r"INSERT INTO (\w+) ", normalized)
         if insert_match:
             table_name = insert_match.group(1)
+            if table_name == "studio_providers":
+                (
+                    organization_id,
+                    provider_id,
+                    name,
+                    provider_type,
+                    model,
+                    credential_provider,
+                    base_url,
+                    enabled,
+                ) = args
+                self._table(table_name)[(organization_id, provider_id)] = {
+                    "organization_id": organization_id,
+                    "id": provider_id,
+                    "name": name,
+                    "provider_type": provider_type,
+                    "model": model,
+                    "credential_provider": credential_provider,
+                    "base_url": base_url,
+                    "enabled": enabled,
+                }
+                return "INSERT 0 1"
+            if table_name == "studio_agents" and "provider_id" in normalized:
+                item_id, org_id, payload, provider_id = args
+                self._table(table_name)[item_id] = {
+                    "organization_id": org_id,
+                    "payload": copy.deepcopy(payload),
+                    "provider_id": provider_id,
+                }
+                return "INSERT 0 1"
             item_id, org_id, payload = args[0], args[1], copy.deepcopy(args[2])
             table = self._table(table_name)
             if "DO NOTHING" in normalized and item_id in table:
@@ -74,6 +104,8 @@ class _InMemoryStudioDB:
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         normalized = " ".join(sql.split())
+        if normalized.startswith("SELECT EXISTS") and "studio_providers" in normalized:
+            return (args[0], args[1]) in self._table("studio_providers")
         count_match = re.match(r"SELECT COUNT\(\*\) FROM (\w+) ", normalized)
         if count_match:
             table_name = count_match.group(1)
@@ -87,12 +119,21 @@ class _InMemoryStudioDB:
 
     async def fetch(self, sql: str, *args: Any) -> List[Dict[str, Any]]:
         normalized = " ".join(sql.split())
-        list_match = re.match(r"SELECT payload FROM (\w+) ", normalized)
+        list_match = re.match(
+            r"SELECT payload(?:, provider_id)? FROM (\w+) ", normalized
+        )
         if list_match:
             table_name = list_match.group(1)
             org_id = args[0]
             return [
-                {"payload": copy.deepcopy(row["payload"])}
+                {
+                    "payload": copy.deepcopy(row["payload"]),
+                    **(
+                        {"provider_id": row.get("provider_id")}
+                        if table_name == "studio_agents"
+                        else {}
+                    ),
+                }
                 for row in self._table(table_name).values()
                 if row["organization_id"] == org_id
             ]
@@ -100,13 +141,22 @@ class _InMemoryStudioDB:
 
     async def fetchrow(self, sql: str, *args: Any) -> Optional[Dict[str, Any]]:
         normalized = " ".join(sql.split())
-        get_match = re.match(r"SELECT payload FROM (\w+) ", normalized)
+        get_match = re.match(
+            r"SELECT payload(?:, provider_id)? FROM (\w+) ", normalized
+        )
         if get_match:
             table_name = get_match.group(1)
             item_id, org_id = args[0], args[1]
             row = self._table(table_name).get(item_id)
             if row and row["organization_id"] == org_id:
-                return {"payload": copy.deepcopy(row["payload"])}
+                return {
+                    "payload": copy.deepcopy(row["payload"]),
+                    **(
+                        {"provider_id": row.get("provider_id")}
+                        if get_match.group(1) == "studio_agents"
+                        else {}
+                    ),
+                }
             return None
         raise AssertionError(f"Unexpected SQL in fetchrow: {normalized}")
 

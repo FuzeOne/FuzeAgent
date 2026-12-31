@@ -30,6 +30,7 @@ import {
   FolderGit2,
   BookOpenCheck,
   Store,
+  Cpu,
 } from 'lucide-react';
 import CreateAgentModal from './components/CreateAgentModal';
 import AgentChatPanel from './components/AgentChatPanel';
@@ -52,6 +53,7 @@ import {
   AgentPersonaAvatarStudio,
   SkillBuilder,
   Marketplace,
+  ProvidersTab,
   CommandPalette,
   ToastBanner,
   useStudioState,
@@ -121,6 +123,11 @@ const NAV_META: Record<
   marketplace: {
     title: 'Marketplace',
     subtitle: 'Discover and install published SkillBuilder skills',
+    group: 'Studio',
+  },
+  providers: {
+    title: 'Chat Providers',
+    subtitle: 'Organization provider records and per-agent chat assignments',
     group: 'Studio',
   },
   tasks: {
@@ -233,7 +240,7 @@ function FuzeAgentDashboard() {
   }, []);
 
   const sectionIsEnabled = useCallback((section: StudioNavSection) => {
-    if (section === 'org-chart' || section === 'agents') return true;
+    if (section === 'org-chart' || section === 'agents' || section === 'providers') return true;
     if (section === 'skill-builder') return skillBuilderEnabled;
     if (section === 'marketplace') return marketplaceEnabled;
     const flag = OPTIONAL_TAB_FLAGS[section];
@@ -298,6 +305,7 @@ function FuzeAgentDashboard() {
         { id: 'escalations', label: 'Escalations', icon: '⚡', order: 12 },
         ...(skillBuilderEnabled ? [{ id: 'skill-builder', label: 'SkillBuilder', icon: '📚', order: 13 }] : []),
         ...(marketplaceEnabled ? [{ id: 'marketplace', label: 'Marketplace', icon: '🛍️', order: 14 }] : []),
+        { id: 'providers', label: 'Providers', icon: '⚡', order: 15 },
       ].filter(item => sectionIsEnabled(item.id as StudioNavSection)));
     }
 
@@ -444,7 +452,7 @@ function FuzeAgentDashboard() {
     (
       agentId: string,
       updatedEnv: AgentEnvConfiguration,
-      updatedMeta?: { humanCounterpartId?: string; imageTag?: string; model?: string }
+      updatedMeta?: { humanCounterpartId?: string; imageTag?: string; model?: string; providerId?: string }
     ) => {
       void saveAgentEnv(agentId, updatedEnv, updatedMeta);
     },
@@ -569,6 +577,7 @@ function FuzeAgentDashboard() {
         { id: 'personas', label: 'Persona Studio', icon: <Palette size={16} /> },
         ...(skillBuilderEnabled ? [{ id: 'skill-builder' as const, label: 'SkillBuilder', icon: <BookOpenCheck size={16} /> }] : []),
         ...(marketplaceEnabled ? [{ id: 'marketplace' as const, label: 'Marketplace', icon: <Store size={16} /> }] : []),
+        { id: 'providers', label: 'Providers', icon: <Cpu size={16} /> },
       ],
     },
     {
@@ -976,6 +985,7 @@ function FuzeAgentDashboard() {
             <AgentEnvSetupStudio
               agents={studioAgents}
               humans={humans}
+              organizationId={currentOrganization?.id || 'org_default'}
               selectedAgentId={envAgentId}
               onSelectAgent={setEnvAgentId}
               onSaveAgentEnv={handleSaveAgentEnv}
@@ -990,6 +1000,7 @@ function FuzeAgentDashboard() {
           {activeSection === 'personas' && <AgentPersonaAvatarStudio />}
           {activeSection === 'skill-builder' && skillBuilderEnabled && <SkillBuilder organization={currentOrganization} agents={studioAgents.map(agent => ({ id: agent.id, name: agent.humanName }))} />}
           {activeSection === 'marketplace' && marketplaceEnabled && <Marketplace />}
+          {activeSection === 'providers' && <ProvidersTab organizationId={currentOrganization?.id || 'org_default'} agents={studioAgents} />}
           {activeSection === 'tasks' && (
             <TasksView
               tasks={

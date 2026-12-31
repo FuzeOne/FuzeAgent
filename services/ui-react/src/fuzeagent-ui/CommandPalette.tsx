@@ -14,6 +14,7 @@ import {
   CornerDownLeft,
   Sparkles,
   GitPullRequest,
+  Cpu,
 } from 'lucide-react';
 import type { StudioAgent, StudioNavSection } from './studioTypes';
 
@@ -153,6 +154,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Palette size={15} />,
         section: 'personas',
         run: () => onNavigate('personas'),
+      },
+      {
+        id: 'nav-providers',
+        label: 'Chat Providers',
+        subtitle: 'Review organization providers and agent assignments',
+        group: 'Navigation',
+        icon: <Cpu size={15} />,
+        section: 'providers',
+        run: () => onNavigate('providers'),
       },
       {
         id: 'nav-escalations',

@@ -1,0 +1,138 @@
+"""Provider assignment and chat routing contracts for Studio agents."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+import studio_router
+import studio_store
+
+PROVIDER_FIXTURE_VALUE = "provider-fixture-value"
+
+
+def _httpx_context(answer: str = "provider reply"):
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {
+        "choices": [{"message": {"content": answer}}],
+    }
+    client = MagicMock()
+    client.post = AsyncMock(return_value=response)
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=client)
+    context.__aexit__ = AsyncMock(return_value=False)
+    return context, client
+
+
+def test_builtin_agents_use_working_provider_and_default_is_unconfigured(monkeypatch):
+    monkeypatch.setattr(studio_store, "_should_try_db", lambda: False)
+    providers = asyncio.run(studio_store.list_providers("org-test"))
+    by_id = {provider["id"]: provider for provider in providers}
+
+    assert by_id[studio_store.DEFAULT_PROVIDER_ID]["enabled"] is False
+    assert by_id[studio_store.WORKING_PROVIDER_ID]["model"] == "openrouter/free"
+    assert all(
+        agent["providerId"] == studio_store.WORKING_PROVIDER_ID
+        for agent in studio_store.DEFAULT_STUDIO_AGENTS
+    )
+
+
+def test_agent_chat_uses_its_assigned_provider_model(monkeypatch):
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(
+        studio_router.studio_store,
+        "get_provider",
+        AsyncMock(
+            return_value={
+                "id": "openrouter-free",
+                "provider_type": "openrouter",
+                "credential_provider": "openrouter",
+                "model": "openrouter/free",
+                "enabled": True,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        studio_router.integrations_store,
+        "get_integration_secret",
+        AsyncMock(
+            return_value={"secret": PROVIDER_FIXTURE_VALUE, "auth_mode": "api_key"}
+        ),
+    )
+    context, client = _httpx_context("assigned route works")
+    with patch("studio_router.httpx.AsyncClient", return_value=context):
+        answer = asyncio.run(
+            studio_router._plain_agent_model_completion(
+                "org-test",
+                {"id": "agent-test", "providerId": "openrouter-free"},
+                [{"role": "user", "content": "Reply briefly."}],
+            )
+        )
+
+    assert answer == "assigned route works"
+    assert client.post.await_args.kwargs["json"]["model"] == "openrouter/free"
+
+
+def test_unconfigured_default_provider_fails_closed_without_calling_chat_api(
+    monkeypatch,
+):
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(
+        studio_router.studio_store,
+        "get_provider",
+        AsyncMock(
+            return_value={
+                "id": "default",
+                "provider_type": "default",
+                "enabled": False,
+            }
+        ),
+    )
+    secret_lookup = AsyncMock()
+    monkeypatch.setattr(
+        studio_router.integrations_store, "get_integration_secret", secret_lookup
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            studio_router._plain_agent_model_completion(
+                "org-test", {"id": "agent-test", "providerId": "default"}, []
+            )
+        )
+
+    assert exc_info.value.status_code == 503
+    secret_lookup.assert_not_awaited()
+
+
+def test_agent_env_update_persists_provider_assignment(monkeypatch):
+    agent = {
+        "id": "agent-test",
+        "humanName": "Agent",
+        "roleTitle": "Test",
+        "providerId": "default",
+        "envConfig": {"imageUri": "test", "model": "model", "memory": {}},
+    }
+    monkeypatch.setattr(studio_store, "get_agent", AsyncMock(return_value=agent))
+    monkeypatch.setattr(
+        studio_store,
+        "get_provider",
+        AsyncMock(return_value={"id": "openrouter-free", "enabled": True}),
+    )
+    monkeypatch.setattr(
+        studio_store,
+        "_upsert_entity",
+        AsyncMock(side_effect=lambda _entity, payload, _prefix, _org: payload),
+    )
+
+    updated = asyncio.run(
+        studio_store.update_agent_env(
+            "agent-test", {"providerId": "openrouter-free"}, "org-test"
+        )
+    )
+
+    assert updated["providerId"] == "openrouter-free"
+    studio_store._upsert_entity.assert_awaited_once()

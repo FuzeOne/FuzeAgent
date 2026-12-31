@@ -232,6 +232,7 @@ class StudioAgentModel(BaseModel):
         default="ghcr.io/izzywdev/fuzeagent/claude-runner-python-dev:latest"
     )
     model: str = Field(default="claude-sonnet-4-20250514")
+    providerId: Optional[str] = Field(default=None, min_length=1, max_length=128)
     mountedBrainIds: List[str] = Field(default_factory=lambda: ["brain_org_global"])
     tools: List[str] = Field(default_factory=list)
     skills: List[str] = Field(default_factory=list)
@@ -248,6 +249,7 @@ class AgentEnvUpdateRequest(BaseModel):
     humanCounterpartId: Optional[str] = None
     imageTag: Optional[str] = None
     model: Optional[str] = None
+    providerId: Optional[str] = Field(default=None, min_length=1, max_length=128)
     mountedBrainIds: Optional[List[str]] = None
     tools: Optional[List[Union[str, AgentToolConfigModel]]] = None
     skills: Optional[List[Union[str, AgentSkillConfigModel]]] = None
@@ -1188,6 +1190,13 @@ async def list_agents(
     return await studio_store.list_agents(organization_id=organization_id)
 
 
+@router.get("/providers", summary="List Organization Chat Providers")
+async def list_providers(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_providers(organization_id=organization_id)
+
+
 @router.post("/agents", summary="Create Studio Agent")
 async def create_agent(
     payload: StudioAgentModel,
@@ -1244,6 +1253,7 @@ async def get_agent_env(
         "humanCounterpartId": agent.get("humanCounterpartId"),
         "imageTag": agent.get("imageTag"),
         "model": agent.get("model"),
+        "providerId": agent.get("providerId"),
         "mountedBrainIds": agent.get("mountedBrainIds", []),
         "tools": agent.get("tools", []),
         "skills": agent.get("skills", []),
@@ -1831,6 +1841,7 @@ async def _plain_agent_chat_agent(
             "id": "orchestrator",
             "humanName": "FuzeAgent",
             "roleTitle": "Assistant",
+            "providerId": studio_store.WORKING_PROVIDER_ID,
         }
     return agent
 
@@ -1870,9 +1881,31 @@ async def _plain_agent_model_completion(
         raise HTTPException(
             status_code=503, detail="Chat provider configuration is unavailable."
         )
+    provider_id = str(agent.get("providerId") or studio_store.DEFAULT_PROVIDER_ID)
+    provider = await studio_store.get_provider(provider_id, organization_id)
+    if not provider:
+        raise HTTPException(
+            status_code=503, detail="The assigned chat provider is unavailable."
+        )
+    if not provider.get("enabled"):
+        raise HTTPException(
+            status_code=503, detail="The assigned chat provider is not configured."
+        )
+    provider_type = str(provider.get("provider_type") or "").strip().lower()
+    if provider_type != "openrouter":
+        raise HTTPException(
+            status_code=503, detail="The assigned chat provider is not supported yet."
+        )
+
+    credential_provider = str(provider.get("credential_provider") or "").strip().lower()
+    if not credential_provider:
+        raise HTTPException(
+            status_code=503,
+            detail="The assigned chat provider has no credential reference.",
+        )
     try:
         openrouter_credential = await integrations_store.get_integration_secret(
-            organization_id, "openrouter"
+            organization_id, credential_provider
         )
     except Exception as exc:
         logger.warning(
@@ -1892,62 +1925,17 @@ async def _plain_agent_model_completion(
                 status_code=503,
                 detail="The connected OpenRouter credential is not supported.",
             )
-        return await _openrouter_free_chat_completion(openrouter_key, history)
-
-    if not ANTHROPIC_AVAILABLE or AsyncAnthropic is None:
-        raise HTTPException(
-            status_code=503, detail="Claude chat provider is unavailable."
-        )
-    try:
-        credential = await integrations_store.get_integration_secret(
-            organization_id, "claude"
-        )
-    except Exception as exc:
-        logger.warning("Plain agent chat Claude lookup failed (%s)", type(exc).__name__)
-        raise HTTPException(
-            status_code=503, detail="Claude integration could not be loaded."
-        ) from exc
-
-    api_key = str((credential or {}).get("secret") or "").strip()
-    auth_mode = str((credential or {}).get("auth_mode") or "").strip().lower()
-    if not api_key or auth_mode != "api_key" or not api_key.startswith("sk-ant-"):
+    else:
         raise HTTPException(
             status_code=503,
-            detail="A supported Claude API key is not connected for this organization.",
+            detail="A supported OpenRouter API key is not connected for this organization.",
         )
-
-        system_prompt = (
-            "You are a conversational model in a plain text chat. You have no tools, "
-            "skills, memory search, or ability to inspect or change external systems. "
-            "Never claim to have performed actions outside this conversation. Be clear "
-            "and helpful."
-        )
-    try:
-        client = AsyncAnthropic(api_key=api_key, timeout=30.0)
-        response = await client.messages.create(
-            model=str(agent.get("model") or "claude-sonnet-4-20250514"),
-            max_tokens=1200,
-            temperature=0.2,
-            system=system_prompt,
-            messages=history[-24:],
-        )
-        answer = "\n".join(
-            str(getattr(block, "text", ""))
-            for block in response.content
-            if getattr(block, "type", "") == "text"
-        ).strip()
-        if not answer:
-            raise HTTPException(
-                status_code=502, detail="Claude returned an empty response."
-            )
-        return answer
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.warning("Plain agent chat model request failed (%s)", type(exc).__name__)
+    model = str(provider.get("model") or "").strip()
+    if not model:
         raise HTTPException(
-            status_code=502, detail="Claude did not return a response."
-        ) from exc
+            status_code=503, detail="The assigned provider has no model configured."
+        )
+    return await _openrouter_free_chat_completion(openrouter_key, history, model=model)
 
 
 async def _openrouter_free_chat_completion(
@@ -1955,6 +1943,7 @@ async def _openrouter_free_chat_completion(
     history: List[Dict[str, str]],
     *,
     system_prompt: Optional[str] = None,
+    model: str = "openrouter/free",
 ) -> str:
     """Call OpenRouter's free-model router with no client-controlled model choice."""
     system_prompt = system_prompt or (
@@ -1974,7 +1963,7 @@ async def _openrouter_free_chat_completion(
                     "X-Title": "FuzeAgent",
                 },
                 json={
-                    "model": integrations_store.DEFAULT_OPENROUTER_MODEL,
+                    "model": model,
                     "messages": [
                         {"role": "system", "content": system_prompt},
                         *history[-24:],
