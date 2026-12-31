@@ -81,8 +81,11 @@ export interface StudioTaskRecord {
   executionMode: string;
   memoryScope: string;
   assignedPods: string[];
-  assignedAgentId?: string;
-  assignedAgentName?: string;
+  assignedAgentId?: string | null;
+  assignedAgentName?: string | null;
+  agentId?: string | null;
+  agent_id?: string | null;
+  archivedAt?: string | null;
   status: 'pending' | 'queued' | 'running' | 'in_progress' | 'completed' | 'failed' | string;
   progress: number;
   branch?: string;
@@ -273,8 +276,8 @@ export interface CreateStudioTaskPayload {
   memoryScope?: string;
   assignedPods?: string[];
   assignedAgentId?: string;
-  assignedAgentName?: string;
-  agentId?: string;
+  assignedAgentName?: string | null;
+  agentId?: string | null;
   status?: StudioTaskRecord['status'];
   progress?: number;
   logs?: string[];
@@ -662,6 +665,56 @@ export const studioApi = {
     return Array.isArray(res.data) ? res.data : res.data.providers;
   },
 
+  async testProvider(organizationId: string, providerId: string): Promise<{
+    ok: boolean;
+    provider_id: string;
+    model: string | null;
+    latency_ms: number;
+  }> {
+    const res = await studioHttp.post<{
+      ok: boolean;
+      provider_id: string;
+      model: string | null;
+      latency_ms: number;
+    }>(`/studio/providers/${encodeURIComponent(providerId)}/test`, null, {
+      params: { organization_id: organizationId },
+    });
+    return res.data;
+  },
+
+  async createProvider(payload: {
+    name: string;
+    model: string;
+    credential_provider?: string | null;
+    enabled?: boolean;
+  }, organizationId = 'org_default'): Promise<StudioProvider> {
+    const res = await studioHttp.post<StudioProvider>('/studio/providers', payload, {
+      params: { organization_id: organizationId },
+    });
+    return res.data;
+  },
+
+  async updateProvider(
+    providerId: string,
+    patch: Partial<Pick<StudioProvider, 'name' | 'model' | 'credential_provider' | 'enabled'>>,
+    organizationId = 'org_default'
+  ): Promise<StudioProvider> {
+    const res = await studioHttp.patch<StudioProvider>(
+      `/studio/providers/${encodeURIComponent(providerId)}`,
+      patch,
+      { params: { organization_id: organizationId } }
+    );
+    return res.data;
+  },
+
+  async deleteProvider(providerId: string, organizationId = 'org_default'): Promise<{ deleted: boolean; id: string }> {
+    const res = await studioHttp.delete<{ deleted: boolean; id: string }>(
+      `/studio/providers/${encodeURIComponent(providerId)}`,
+      { params: { organization_id: organizationId } }
+    );
+    return res.data;
+  },
+
   async listAgents(organizationId = 'org_default'): Promise<StudioAgent[]> {
     const res = await studioHttp.get('/studio/agents', {
       params: { organization_id: organizationId },
@@ -814,9 +867,9 @@ export const studioApi = {
   },
 
   // Studio Tasks
-  async listTasks(organizationId = 'org_default'): Promise<StudioTaskRecord[]> {
+  async listTasks(organizationId = 'org_default', includeArchived = false): Promise<StudioTaskRecord[]> {
     const res = await studioHttp.get('/studio/tasks', {
-      params: { organization_id: organizationId },
+      params: { organization_id: organizationId, include_archived: includeArchived },
     });
     return extractList<StudioTaskRecord>(res.data, 'tasks');
   },
@@ -846,11 +899,21 @@ export const studioApi = {
     return 'task' in res.data ? res.data.task : res.data;
   },
 
-  async deleteTask(taskId: string): Promise<{ deleted: boolean; id: string }> {
-    const res = await studioHttp.delete<{ deleted?: boolean; id?: string }>(
-      `/studio/tasks/${encodeURIComponent(taskId)}`
+  async deleteTask(taskId: string, organizationId = 'org_default'): Promise<{ status: 'archived'; id: string }> {
+    const res = await studioHttp.delete<{ status: 'archived'; id: string }>(
+      `/studio/tasks/${encodeURIComponent(taskId)}`,
+      { params: { organization_id: organizationId } }
     );
-    return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? taskId };
+    return res.data;
+  },
+
+  async restoreTask(taskId: string, organizationId = 'org_default'): Promise<StudioTaskRecord> {
+    const res = await studioHttp.post<StudioTaskRecord>(
+      `/studio/tasks/${encodeURIComponent(taskId)}/restore`,
+      null,
+      { params: { organization_id: organizationId } }
+    );
+    return res.data;
   },
 
   // Studio Chat Threads

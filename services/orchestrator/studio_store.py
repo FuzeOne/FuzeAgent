@@ -1903,22 +1903,34 @@ async def _upsert_entity(
                     await _ensure_organization_providers(conn, organization_id)
                 await _seed_entity_table_if_empty(conn, entity, organization_id)
                 if entity == "agents":
-                    provider_id = str(record.get("providerId") or WORKING_PROVIDER_ID)
-                    exists = await conn.fetchval(
-                        "SELECT EXISTS (SELECT 1 FROM studio_providers WHERE organization_id = $1 AND id = $2)",
-                        organization_id,
-                        provider_id,
-                    )
-                    if not exists:
-                        raise HTTPException(
-                            status_code=422,
-                            detail="Provider is not available in this organization.",
+                    async with conn.transaction():
+                        provider_id = str(
+                            record.get("providerId") or WORKING_PROVIDER_ID
                         )
-                    record["providerId"] = provider_id
-                args = [item_id, organization_id, record]
-                if entity == "agents":
-                    args.append(record.get("providerId"))
-                await conn.execute(_SQL_UPSERT[entity], *args)
+                        active_provider = await conn.fetchrow(
+                            """SELECT id FROM studio_providers
+                               WHERE organization_id = $1 AND id = $2
+                               FOR KEY SHARE""",
+                            organization_id,
+                            provider_id,
+                        )
+                        if not active_provider:
+                            raise HTTPException(
+                                status_code=422,
+                                detail="Provider is not available in this organization.",
+                            )
+                        record["providerId"] = provider_id
+                        await conn.execute(
+                            _SQL_UPSERT[entity],
+                            item_id,
+                            organization_id,
+                            record,
+                            provider_id,
+                        )
+                else:
+                    await conn.execute(
+                        _SQL_UPSERT[entity], item_id, organization_id, record
+                    )
                 _last_storage_mode = "postgresql"
                 return copy.deepcopy(record)
         except HTTPException:
@@ -1963,6 +1975,7 @@ async def bootstrap_studio(organization_id: str = DEFAULT_ORG_ID) -> Dict[str, A
     agents, _ = await _list_entity("agents", organization_id)
     blueprints, _ = await _list_entity("blueprints", organization_id)
     tasks, _ = await _list_entity("tasks", organization_id)
+    tasks = [task for task in tasks if not task.get("archivedAt")]
     projects, _ = await _list_entity("projects", organization_id)
 
     active_agents = sum(1 for a in agents if a.get("status") in ("active", "executing"))
@@ -2169,6 +2182,162 @@ async def list_providers(organization_id: str = DEFAULT_ORG_ID) -> List[Dict[str
             "enabled": True,
         },
     ]
+
+
+async def create_provider(
+    payload: Dict[str, Any], organization_id: str = DEFAULT_ORG_ID
+) -> Dict[str, Any]:
+    global _last_storage_mode
+    if not _should_try_db():
+        _raise_persistence_unavailable()
+    try:
+        async with get_db_connection() as conn:
+            await _ensure_studio_tables(conn)
+            await _ensure_organization_providers(conn, organization_id)
+            provider_id = generate_id("provider")
+            row = await conn.fetchrow(
+                """
+                INSERT INTO studio_providers (
+                    organization_id, id, name, provider_type, model,
+                    credential_provider, base_url, enabled
+                ) VALUES ($1, $2, $3, 'openrouter', $4, $5,
+                          'https://openrouter.ai/api/v1', $6)
+                RETURNING id, organization_id, name, provider_type, model,
+                          credential_provider, base_url, enabled
+                """,
+                organization_id,
+                provider_id,
+                str(payload["name"]).strip(),
+                str(payload["model"]).strip(),
+                (str(payload.get("credential_provider") or "").strip() or None),
+                bool(payload.get("enabled", False)),
+            )
+            _last_storage_mode = "postgresql"
+            return dict(row)
+    except Exception as exc:
+        _mark_db_unavailable(exc)
+        _raise_persistence_unavailable()
+
+
+async def update_provider(
+    provider_id: str,
+    updates: Dict[str, Any],
+    organization_id: str = DEFAULT_ORG_ID,
+) -> Optional[Dict[str, Any]]:
+    global _last_storage_mode
+    if not _should_try_db():
+        _raise_persistence_unavailable()
+    try:
+        async with get_db_connection() as conn:
+            await _ensure_studio_tables(conn)
+            row = await conn.fetchrow(
+                """
+                SELECT id, organization_id, name, provider_type, model,
+                       credential_provider, base_url, enabled
+                FROM studio_providers
+                WHERE organization_id = $1 AND id = $2
+                """,
+                organization_id,
+                provider_id,
+            )
+            if not row:
+                return None
+            current = dict(row)
+            name = updates.get("name", current["name"])
+            model = updates.get("model", current["model"])
+            credential_provider = updates.get(
+                "credential_provider", current["credential_provider"]
+            )
+            enabled = updates.get("enabled", current["enabled"])
+            if not str(name or "").strip():
+                raise HTTPException(
+                    status_code=422, detail="Provider name is required."
+                )
+            if model is not None and not str(model).strip():
+                raise HTTPException(
+                    status_code=422, detail="Provider model cannot be blank."
+                )
+            updated = await conn.fetchrow(
+                """
+                UPDATE studio_providers
+                SET name = $3, model = $4, credential_provider = $5,
+                    enabled = $6, updated_at = NOW()
+                WHERE organization_id = $1 AND id = $2
+                RETURNING id, organization_id, name, provider_type, model,
+                          credential_provider, base_url, enabled
+                """,
+                organization_id,
+                provider_id,
+                str(name).strip(),
+                (str(model).strip() if model is not None else None),
+                (
+                    (str(credential_provider).strip() or None)
+                    if credential_provider is not None
+                    else None
+                ),
+                bool(enabled),
+            )
+            _last_storage_mode = "postgresql"
+            return dict(updated) if updated else None
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _mark_db_unavailable(exc)
+        _raise_persistence_unavailable()
+
+
+async def delete_provider(
+    provider_id: str, organization_id: str = DEFAULT_ORG_ID
+) -> Dict[str, Any]:
+    global _last_storage_mode
+    if provider_id in {DEFAULT_PROVIDER_ID, WORKING_PROVIDER_ID}:
+        raise HTTPException(
+            status_code=409,
+            detail="Built-in providers cannot be deleted. Disable one or edit its configuration instead.",
+        )
+    if not _should_try_db():
+        _raise_persistence_unavailable()
+    try:
+        async with get_db_connection() as conn:
+            await _ensure_studio_tables(conn)
+            async with conn.transaction():
+                provider_row = await conn.fetchrow(
+                    """SELECT id FROM studio_providers
+                       WHERE organization_id = $1 AND id = $2
+                       FOR UPDATE""",
+                    organization_id,
+                    provider_id,
+                )
+                if not provider_row:
+                    raise HTTPException(status_code=404, detail="Provider not found.")
+                assigned_agents = await conn.fetch(
+                    """
+                    SELECT id, COALESCE(payload->>'humanName', payload->>'name', id) AS name
+                    FROM studio_agents
+                    WHERE organization_id = $1 AND provider_id = $2
+                    ORDER BY name, id
+                    """,
+                    organization_id,
+                    provider_id,
+                )
+                if assigned_agents:
+                    names = ", ".join(str(row["name"]) for row in assigned_agents)
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Provider is assigned to {len(assigned_agents)} agent(s): {names}. Reassign them before deleting it.",
+                    )
+                await conn.execute(
+                    "DELETE FROM studio_providers WHERE organization_id = $1 AND id = $2",
+                    organization_id,
+                    provider_id,
+                )
+            _last_storage_mode = "postgresql"
+            return {"deleted": True, "id": provider_id}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _mark_db_unavailable(exc)
+        _raise_persistence_unavailable()
 
 
 async def get_provider(
@@ -2402,8 +2571,13 @@ async def list_tasks(
     organization_id: str = DEFAULT_ORG_ID,
     agent_id: Optional[str] = None,
     status: Optional[str] = None,
+    include_archived: bool = False,
 ) -> List[Dict[str, Any]]:
     items, _ = await _list_entity("tasks", organization_id)
+    if not include_archived:
+        items = [task for task in items if not task.get("archivedAt")]
+    else:
+        items = [task for task in items if task.get("archivedAt")]
     if agent_id:
         items = [
             t
@@ -2449,10 +2623,32 @@ async def create_task(
         record["objective"] = record.get("title", "")
         record["description"] = record.get("title", "")
 
-    assigned_agent = record.get("agentId") or record.get("agent_id")
+    assigned_agent = (
+        record.get("assignedAgentId") or record.get("agentId") or record.get("agent_id")
+    )
     if assigned_agent:
+        agent = await get_agent(str(assigned_agent), organization_id)
+        if not agent:
+            raise HTTPException(
+                status_code=422,
+                detail="Assigned agent is not available in this organization.",
+            )
         record["agentId"] = assigned_agent
         record["agent_id"] = assigned_agent
+        record["assignedAgentId"] = assigned_agent
+        record.setdefault(
+            "assignedAgentName",
+            agent.get("humanName") or agent.get("name") or assigned_agent,
+        )
+    else:
+        record["agentId"] = None
+        record["agent_id"] = None
+        record["assignedAgentId"] = None
+        record["assignedAgentName"] = None
+    if record.get("status") in {"in_progress", "running"} and not assigned_agent:
+        raise HTTPException(
+            status_code=409, detail="Assign this task to an agent before running it."
+        )
     assigned_pods = list(record.get("assignedPods") or [])
     if assigned_agent and assigned_agent not in assigned_pods:
         assigned_pods.insert(0, assigned_agent)
@@ -2471,16 +2667,62 @@ async def update_task(
     organization_id: str = DEFAULT_ORG_ID,
 ) -> Optional[Dict[str, Any]]:
     existing = await get_task(task_id, organization_id)
-    if not existing:
+    if not existing or existing.get("archivedAt"):
         return None
     merged = copy.deepcopy(existing)
     for k, v in updates.items():
-        if v is not None:
+        if v is not None or k in {"description", "objective"}:
             merged[k] = v
-    if merged.get("agentId"):
-        merged["agent_id"] = merged["agentId"]
-    elif merged.get("agent_id"):
-        merged["agentId"] = merged["agent_id"]
+    if "description" in updates and "objective" not in updates:
+        merged["objective"] = updates["description"]
+    elif "objective" in updates and "description" not in updates:
+        merged["description"] = updates["objective"]
+    assignment_fields = {"agentId", "agent_id", "assignedAgentId"}
+    if assignment_fields.intersection(updates):
+        assigned_agent = next(
+            (
+                updates.get(key)
+                for key in ("assignedAgentId", "agentId", "agent_id")
+                if updates.get(key)
+            ),
+            None,
+        )
+        if assigned_agent:
+            agent = await get_agent(str(assigned_agent), organization_id)
+            if not agent:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Assigned agent is not available in this organization.",
+                )
+            assigned_agent = str(assigned_agent)
+            merged["agentId"] = assigned_agent
+            merged["agent_id"] = assigned_agent
+            merged["assignedAgentId"] = assigned_agent
+            merged["assignedAgentName"] = (
+                updates.get("assignedAgentName")
+                or agent.get("humanName")
+                or agent.get("name")
+                or assigned_agent
+            )
+            merged["assignedPods"] = [assigned_agent]
+        else:
+            merged["agentId"] = None
+            merged["agent_id"] = None
+            merged["assignedAgentId"] = None
+            merged["assignedAgentName"] = None
+            merged["assignedPods"] = []
+    assigned_agent = (
+        merged.get("assignedAgentId") or merged.get("agentId") or merged.get("agent_id")
+    )
+    if merged.get("status") in {"in_progress", "running"} and not assigned_agent:
+        raise HTTPException(
+            status_code=409, detail="Assign this task to an agent before running it."
+        )
+    if existing.get("status") in {"in_progress", "running"} and (
+        assignment_fields.intersection(updates)
+        or {"title", "description", "objective"}.intersection(updates)
+    ):
+        raise HTTPException(status_code=409, detail="A running task cannot be edited.")
     if merged.get("status") == "completed" and updates.get("progress") is None:
         merged["progress"] = 100
     merged["updatedAt"] = _utc_now_iso()
@@ -2488,7 +2730,34 @@ async def update_task(
 
 
 async def delete_task(task_id: str, organization_id: str = DEFAULT_ORG_ID) -> bool:
-    return await _delete_entity("tasks", task_id, organization_id)
+    existing = await get_task(task_id, organization_id)
+    if not existing or existing.get("archivedAt"):
+        return False
+    if existing.get("status") in {"in_progress", "running"}:
+        raise HTTPException(
+            status_code=409, detail="A running task cannot be archived."
+        )
+    archived = copy.deepcopy(existing)
+    archived["archivedAt"] = _utc_now_iso()
+    archived["updatedAt"] = archived["archivedAt"]
+    await _upsert_entity("tasks", archived, "task", organization_id)
+    return True
+
+
+async def restore_task(
+    task_id: str, organization_id: str = DEFAULT_ORG_ID
+) -> Optional[Dict[str, Any]]:
+    existing = await get_task(task_id, organization_id)
+    if not existing or not existing.get("archivedAt"):
+        return None
+    if existing.get("status") in {"in_progress", "running"}:
+        raise HTTPException(
+            status_code=409, detail="A running task cannot be restored."
+        )
+    restored = copy.deepcopy(existing)
+    restored["archivedAt"] = None
+    restored["updatedAt"] = _utc_now_iso()
+    return await _upsert_entity("tasks", restored, "task", organization_id)
 
 
 # ---------------------------------------------------------------------------
