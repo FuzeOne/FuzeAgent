@@ -6,9 +6,10 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
+
 import studio_router
 import studio_store
-from fastapi import HTTPException
 
 
 def _httpx_context(answer: str = "provider reply"):
