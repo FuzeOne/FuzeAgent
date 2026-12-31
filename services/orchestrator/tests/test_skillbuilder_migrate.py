@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 import pytest
+
 from services.orchestrator.skillbuilder_migrate import (
     SkillBuilderMigration,
     SkillBuilderMigrationRunner,
@@ -102,8 +103,9 @@ async def test_migration_runner_rejects_changed_applied_checksum():
 def test_discovery_orders_only_skillbuilder_sql_and_hashes_contents(tmp_path):
     (tmp_path / "011_skillbuilder_authorization.sql").write_text("SELECT 11;")
     (tmp_path / "010_skillbuilder.sql").write_text("SELECT 10;")
+    (tmp_path / "012_agent_providers.sql").write_text("SELECT 12;")
     (tmp_path / "009_other.sql").write_text("SELECT 9;")
     (tmp_path / "20261228_180000_other.py").write_text("def upgrade(conn): pass")
     migrations = discover_migrations(tmp_path)
-    assert [migration.version for migration in migrations] == ["010", "011"]
+    assert [migration.version for migration in migrations] == ["010", "011", "012"]
     assert migrations[0].checksum != migrations[1].checksum

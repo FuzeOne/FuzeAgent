@@ -425,11 +425,11 @@ def test_skillbuilder_migration_cli_status_apply_idempotency_and_checksums(monke
     asyncio.run(create_database())
     try:
         initial_status = run_cli("status")
-        assert "Pending: 010, 011" in initial_status
+        assert "Pending: 010, 011, 012" in initial_status
         applied = run_cli("migrate")
-        assert "Applied SkillBuilder migrations: 010, 011" in applied
+        assert "Applied SkillBuilder migrations: 010, 011, 012" in applied
         final_status = run_cli("status")
-        assert "Applied: 010, 011" in final_status
+        assert "Applied: 010, 011, 012" in final_status
         assert "Pending: none" in final_status
         repeated = run_cli("migrate")
         assert "Applied SkillBuilder migrations: none" in repeated
@@ -484,6 +484,7 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
     required_migrations = {
         "010": migration_dir / "010_skillbuilder.sql",
         "011": migration_dir / "011_skillbuilder_authorization.sql",
+        "012": migration_dir / "012_agent_providers.sql",
     }
     if any(not migration.is_file() for migration in required_migrations.values()):
         pytest.fail(
@@ -499,7 +500,7 @@ def test_postgres_lifecycle_permissions_and_persistence(monkeypatch):
             await runner.migrate()
             current, pending = await runner.status()
             applied = {migration.version for migration in current}
-            if not {"010", "011"}.issubset(applied) or pending:
+            if not {"010", "011", "012"}.issubset(applied) or pending:
                 raise AssertionError(
                     f"migration status mismatch: applied={sorted(applied)}, pending={[m.version for m in pending]}"
                 )
