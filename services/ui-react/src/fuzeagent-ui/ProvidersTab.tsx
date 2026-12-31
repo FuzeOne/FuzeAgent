@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Cpu, RefreshCw } from 'lucide-react';
+import { CheckCircle2, Cpu, LoaderCircle, RefreshCw, XCircle } from 'lucide-react';
 import { studioApi } from '../services/studioApi';
 import type { StudioAgent, StudioProvider } from './studioTypes';
 
@@ -8,10 +8,25 @@ export interface ProvidersTabProps {
   agents: StudioAgent[];
 }
 
+interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+}
+
+function providerTestFailureMessage(error: unknown): string {
+  const response = (error as { response?: { data?: { detail?: unknown } } } | null)?.response;
+  const detail = response?.data?.detail;
+  return typeof detail === 'string'
+    ? detail
+    : 'Connection test failed. Check provider configuration and try again.';
+}
+
 export function ProvidersTab({ organizationId, agents }: ProvidersTabProps) {
   const [providers, setProviders] = useState<StudioProvider[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [testingProviderId, setTestingProviderId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -34,6 +49,29 @@ export function ProvidersTab({ organizationId, agents }: ProvidersTabProps) {
     () => new Map(providers.map((provider) => [provider.id, provider])),
     [providers]
   );
+
+  const testProvider = async (provider: StudioProvider) => {
+    if (testingProviderId) return;
+    setTestingProviderId(provider.id);
+    setTestResults((current) => ({ ...current, [provider.id]: { ok: false, message: 'Testing connection…' } }));
+    try {
+      const result = await studioApi.testProvider(organizationId, provider.id);
+      setTestResults((current) => ({
+        ...current,
+        [provider.id]: {
+          ok: true,
+          message: `Connection succeeded in ${result.latency_ms} ms.`,
+        },
+      }));
+    } catch (testError) {
+      setTestResults((current) => ({
+        ...current,
+        [provider.id]: { ok: false, message: providerTestFailureMessage(testError) },
+      }));
+    } finally {
+      setTestingProviderId(null);
+    }
+  };
 
   return (
     <section style={{ display: 'grid', gap: 18 }} aria-label="Chat providers">
@@ -85,6 +123,36 @@ export function ProvidersTab({ organizationId, agents }: ProvidersTabProps) {
                     {assignedAgents.map((agent) => <span className="fa-chip" key={agent.id}>{agent.humanName}</span>)}
                   </div>
                 )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    className="fa-btn"
+                    type="button"
+                    onClick={() => void testProvider(provider)}
+                    disabled={testingProviderId !== null}
+                    aria-label={`Test ${provider.name} connection`}
+                  >
+                    {testingProviderId === provider.id
+                      ? <LoaderCircle size={14} className="fa-spin" />
+                      : <RefreshCw size={14} />}
+                    {testingProviderId === provider.id ? 'Testing…' : 'Test connection'}
+                  </button>
+                  {testResults[provider.id] && (
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        color: testResults[provider.id].ok ? 'var(--fa-success)' : 'var(--fa-danger)',
+                        fontSize: 12,
+                      }}
+                    >
+                      {testResults[provider.id].ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                      {testResults[provider.id].message}
+                    </span>
+                  )}
+                </div>
               </article>
             );
           })}

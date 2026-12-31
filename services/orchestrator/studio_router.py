@@ -1197,6 +1197,34 @@ async def list_providers(
     return await studio_store.list_providers(organization_id=organization_id)
 
 
+@router.post("/providers/{provider_id}/test", summary="Test Chat Provider Connection")
+async def test_provider_connection(
+    provider_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    provider = await studio_store.get_provider(provider_id, organization_id)
+    if not provider:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+
+    started_at = time.perf_counter()
+    await _plain_agent_model_completion(
+        organization_id,
+        {"id": "provider-connection-test", "providerId": provider_id},
+        [
+            {
+                "role": "user",
+                "content": "Reply with exactly: FuzeAgent provider connection OK.",
+            }
+        ],
+    )
+    return {
+        "ok": True,
+        "provider_id": provider_id,
+        "model": provider.get("model"),
+        "latency_ms": max(0, round((time.perf_counter() - started_at) * 1000)),
+    }
+
+
 @router.post("/agents", summary="Create Studio Agent")
 async def create_agent(
     payload: StudioAgentModel,

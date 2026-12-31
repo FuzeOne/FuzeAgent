@@ -64,11 +64,22 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     expect(screen.getAllByText(/Add Human/i).length).toBeGreaterThan(0);
   });
 
-  it('renders AgentsGridView with KPI strip, agent grid cards, and human counterpart badges', () => {
+  it('renders provider and model assignments on AgentsGridView cards', async () => {
     const onChat = vi.fn();
     const onEnv = vi.fn();
+    vi.spyOn(studioApi, 'listProviders').mockResolvedValue([
+      {
+        id: 'openrouter-free',
+        organization_id: 'org_default',
+        name: 'OpenRouter Free',
+        provider_type: 'openrouter',
+        model: 'openrouter/free',
+        enabled: true,
+      },
+    ]);
     render(
       <AgentsGridView
+        organizationId="org_default"
         agents={DEFAULT_STUDIO_AGENTS}
         humans={DEFAULT_HUMAN_COUNTERPARTS}
         squads={DEFAULT_SQUADS}
@@ -83,10 +94,36 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     expect(screen.getAllByText(/John/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Sarah/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Maya Chen/i).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText('OpenRouter Free · openrouter/free')).toHaveLength(
+      DEFAULT_STUDIO_AGENTS.length
+    );
 
     const chatButtons = screen.getAllByRole('button', { name: /Chat/i });
     fireEvent.click(chatButtons[0]);
     expect(onChat).toHaveBeenCalledWith('python-dev');
+    vi.restoreAllMocks();
+  });
+
+  it('shows provider assignment unavailable when provider lookup fails', async () => {
+    vi.spyOn(studioApi, 'listProviders').mockRejectedValue(new Error('offline'));
+    render(
+      <AgentsGridView
+        organizationId="org_default"
+        agents={[DEFAULT_STUDIO_AGENTS[0]]}
+        humans={DEFAULT_HUMAN_COUNTERPARTS}
+        squads={DEFAULT_SQUADS}
+        onChatWithAgent={vi.fn()}
+        onConfigureEnv={vi.fn()}
+        onAssignTask={vi.fn()}
+        onViewInOrgChart={vi.fn()}
+        onManageBrains={vi.fn()}
+        onCreateAgent={vi.fn()}
+      />
+    );
+    expect(await screen.findByLabelText('Chat provider status unavailable')).toHaveTextContent(
+      'Provider status unavailable'
+    );
+    vi.restoreAllMocks();
   });
 
   it('renders TemplatesAndImagesGrid with Agent Templates and Container Images grid cards', () => {
@@ -240,6 +277,51 @@ describe('FuzeAgent Studio 3.0 Components', () => {
     expect((await screen.findAllByText('OpenRouter Free')).length).toBeGreaterThan(0);
     expect(screen.getByText('Default (unconfigured)')).toBeInTheDocument();
     expect(screen.getAllByText('John').length).toBeGreaterThan(0);
+    vi.restoreAllMocks();
+  });
+
+  it('runs a provider connection test and shows a safe success summary', async () => {
+    vi.spyOn(studioApi, 'listProviders').mockResolvedValue([
+      {
+        id: 'openrouter-free',
+        organization_id: 'org_default',
+        name: 'OpenRouter Free',
+        provider_type: 'openrouter',
+        model: 'openrouter/free',
+        enabled: true,
+      },
+    ]);
+    const testProvider = vi.spyOn(studioApi, 'testProvider').mockResolvedValue({
+      ok: true,
+      provider_id: 'openrouter-free',
+      model: 'openrouter/free',
+      latency_ms: 238,
+    });
+    render(<ProvidersTab organizationId="org_default" agents={DEFAULT_STUDIO_AGENTS} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Test OpenRouter Free connection' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Connection succeeded in 238 ms.');
+    expect(testProvider).toHaveBeenCalledWith('org_default', 'openrouter-free');
+    vi.restoreAllMocks();
+  });
+
+  it('shows provider configuration failures without exposing credential data', async () => {
+    vi.spyOn(studioApi, 'listProviders').mockResolvedValue([
+      {
+        id: 'default',
+        organization_id: 'org_default',
+        name: 'Default (unconfigured)',
+        provider_type: 'default',
+        enabled: false,
+      },
+    ]);
+    vi.spyOn(studioApi, 'testProvider').mockRejectedValue({
+      response: { data: { detail: 'The assigned chat provider is not configured.' } },
+    });
+    render(<ProvidersTab organizationId="org_default" agents={[]} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Test Default (unconfigured) connection' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The assigned chat provider is not configured.'
+    );
     vi.restoreAllMocks();
   });
 });

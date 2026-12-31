@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Brain,
@@ -21,10 +21,13 @@ import {
 } from 'lucide-react';
 import { AVATAR_PALETTES } from './studioTypes';
 import type { HumanCounterpart, StudioAgent, StudioSquad } from './studioTypes';
+import type { StudioProvider } from './studioTypes';
+import { studioApi } from '../services/studioApi';
 import { AgentAvatar, EmptyState, KpiCard, StatusBadge } from './components';
 import './studio.css';
 
 export interface AgentsGridViewProps {
+  organizationId?: string;
   agents: StudioAgent[];
   humans: HumanCounterpart[];
   squads: StudioSquad[];
@@ -94,6 +97,7 @@ function getHumanStatusColor(status: HumanCounterpart['status']): string {
 }
 
 export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
+  organizationId = 'org_default',
   agents,
   humans,
   squads,
@@ -107,6 +111,28 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSquadId, setSelectedSquadId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [providers, setProviders] = useState<StudioProvider[]>([]);
+  const [providersState, setProvidersState] = useState<'loading' | 'ready' | 'error'>('loading');
+
+  useEffect(() => {
+    let live = true;
+    setProvidersState('loading');
+    void studioApi.listProviders(organizationId).then((items) => {
+      if (!live) return;
+      setProviders(items);
+      setProvidersState('ready');
+    }).catch(() => {
+      if (!live) return;
+      setProviders([]);
+      setProvidersState('error');
+    });
+    return () => { live = false; };
+  }, [organizationId]);
+
+  const providerById = useMemo(
+    () => new Map(providers.map((provider) => [provider.id, provider])),
+    [providers]
+  );
 
   const humanMap = useMemo(() => {
     const map = new Map<string, HumanCounterpart>();
@@ -855,7 +881,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                       </span>
                     </div>
 
-                    {/* LLM Model + Clickable Mounted Brains */}
+                    {/* Agent environment model + Clickable Mounted Brains */}
                     <div
                       style={{
                         display: 'flex',
@@ -866,7 +892,7 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                     >
                       <span
                         className="fa-chip accent fa-mono"
-                        title={`LLM Model: ${agent.model}`}
+                        title={`Environment model: ${agent.model}`}
                       >
                         <Sparkles size={11} />
                         <span>{shortenModelName(agent.model)}</span>
@@ -888,6 +914,45 @@ export const AgentsGridView: React.FC<AgentsGridViewProps> = ({
                           {agent.mountedBrainIds.length === 1 ? 'Brain' : 'Brains'}
                         </span>
                       </button>
+                    </div>
+
+                    <div
+                      className={`fa-chip ${providersState === 'error' ? 'warning' : 'accent'}`}
+                      aria-label={(() => {
+                        if (providersState === 'loading') return 'Chat provider: loading';
+                        if (providersState === 'error') return 'Chat provider status unavailable';
+                        const provider = providerById.get(agent.providerId || '');
+                        if (!provider) return agent.providerId ? `Chat provider unavailable: ${agent.providerId}` : 'Chat provider unassigned';
+                        return `Chat provider: ${provider.name}, ${provider.model || 'model not configured'}${provider.enabled ? '' : ', not configured'}`;
+                      })()}
+                      title={(() => {
+                        if (providersState === 'loading') return 'Loading assigned chat provider';
+                        if (providersState === 'error') return 'Provider assignments could not be loaded';
+                        const provider = providerById.get(agent.providerId || '');
+                        if (!provider) return agent.providerId ? `Unknown provider: ${agent.providerId}` : 'No provider assigned';
+                        return `${provider.name} · ${provider.model || 'Model not configured'}${provider.enabled ? '' : ' · Not configured'}`;
+                      })()}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        width: 'fit-content',
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <Cpu size={11} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {providersState === 'loading'
+                          ? 'Provider loading…'
+                          : providersState === 'error'
+                            ? 'Provider status unavailable'
+                            : (() => {
+                                const provider = providerById.get(agent.providerId || '');
+                                if (!provider) return agent.providerId ? `Unknown provider · ${agent.providerId}` : 'Provider unassigned';
+                                return `${provider.name} · ${provider.model || 'Model not configured'}${provider.enabled ? '' : ' · Not configured'}`;
+                              })()}
+                      </span>
                     </div>
 
                     {/* Tool & Skill Chips (first 4 + N more) */}

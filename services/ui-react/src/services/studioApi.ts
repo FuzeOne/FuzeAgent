@@ -656,6 +656,23 @@ export const studioApi = {
     return Array.isArray(res.data) ? res.data : res.data.providers;
   },
 
+  async testProvider(organizationId: string, providerId: string): Promise<{
+    ok: boolean;
+    provider_id: string;
+    model: string | null;
+    latency_ms: number;
+  }> {
+    const res = await studioHttp.post<{
+      ok: boolean;
+      provider_id: string;
+      model: string | null;
+      latency_ms: number;
+    }>(`/studio/providers/${encodeURIComponent(providerId)}/test`, null, {
+      params: { organization_id: organizationId },
+    });
+    return res.data;
+  },
+
   async listAgents(organizationId = 'org_default'): Promise<StudioAgent[]> {
     const res = await studioHttp.get('/studio/agents', {
       params: { organization_id: organizationId },
