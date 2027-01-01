@@ -169,6 +169,10 @@ spec:
             # Non-wildcard CORS allowlist (wildcard + credentials is rejected by the app).
             - name: CORS_ALLOW_ORIGINS
               value: {{ .Values.orchestrator.auth.corsAllowOrigins | quote }}
+            - name: AGENT_ENVIRONMENT_IMAGE
+              value: "{{ .Values.agentEnvironment.image.repository }}:{{ .Values.agentEnvironment.image.tag }}"
+            - name: AGENT_ENVIRONMENT_IMAGE_PULL_SECRET
+              value: {{ .Values.agentEnvironment.imagePullSecret | quote }}
             {{- with .Values.sandboxes }}
             - name: HARBOR_REGISTRY_HOST
               value: {{ .registry.host | quote }}

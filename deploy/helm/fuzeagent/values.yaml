@@ -105,6 +105,13 @@ orchestrator:
     requests: { cpu: 150m, memory: 384Mi }
     limits: { cpu: "1", memory: 1Gi }
 
+# Per-agent persistent workspace image. One pod is created per Studio agent.
+agentEnvironment:
+  image:
+    repository: ghcr.io/fuzeone/fuzeagent-agent-environment
+    tag: latest
+  imagePullSecret: ghcr-pull-fuzeone
+
 hierarchyApi:
   enabled: true
   image:

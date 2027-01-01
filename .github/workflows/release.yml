@@ -1,7 +1,7 @@
 name: Release (images + GitOps bump)
 
-# On push to main: build the four service images, push to GHCR tagged with the
-# commit SHA, then bump the four image tags in values-prod.yaml and commit.
+# On push to main: build service and agent-environment images, push to GHCR
+# tagged with the commit SHA, then bump image tags in values-prod.yaml.
 # Argo CD (run by FuzeInfra) sees the git change and rolls out the new images.
 on:
   workflow_dispatch:
@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'services/orchestrator/**'
+      - 'services/agent-environment/**'
       - 'services/ui-react/**'
       - 'mcp-servers/fuzeagent-server/**'
       - 'Dockerfile.hierarchy'
@@ -77,6 +78,18 @@ jobs:
             ghcr.io/fuzeone/fuzeagent-orchestrator:latest
           cache-from: type=gha,scope=orchestrator
           cache-to: type=gha,mode=max,scope=orchestrator
+
+      - name: Build & push agent environment
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: services/agent-environment
+          file: services/agent-environment/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/fuzeone/fuzeagent-agent-environment:${{ steps.tag.outputs.sha }}
+            ghcr.io/fuzeone/fuzeagent-agent-environment:latest
+          cache-from: type=gha,scope=agent-environment
+          cache-to: type=gha,mode=max,scope=agent-environment
 
       - name: Build & push hierarchy-api
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
