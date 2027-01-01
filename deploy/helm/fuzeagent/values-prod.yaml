@@ -1,7 +1,7 @@
 # =============================================================================
 # Production overlay (Contabo k3s), consumed by the Argo CD `fuzeagent` Application.
 # Differs from defaults by: GHCR images, prod ingress host, GHCR pull secret.
-# The four `tag:` lines below are rewritten to the built commit SHA by
+# The five `tag:` lines below are rewritten to the built commit SHA by
 # .github/workflows/release.yml (sed on `^(\s*tag:).*`) — keep them as the ONLY
 # `tag:` keys in this file (datastore images are single strings, not repo+tag).
 # All secrets come from the SealedSecret `fuzeagent-secrets` — never inline here.
@@ -52,6 +52,12 @@ orchestrator:
     securityBaseUrl: "http://fuzefront-security.fuzefront.svc.cluster.local:3002/api"
     securityTimeoutSeconds: 5
     corsAllowOrigins: "https://fuzeagent.prod.fuzefront.com"
+
+agentEnvironment:
+  image:
+    repository: ghcr.io/fuzeone/fuzeagent-agent-environment
+    tag: 13d62d9db7da
+  imagePullSecret: ghcr-pull-fuzeone
 
 hierarchyApi:
   image:
