@@ -73,6 +73,17 @@ export interface StudioStats {
   [key: string]: number | string | undefined;
 }
 
+export interface StudioConnector {
+  id: string;
+  name: string;
+  type: 'mcp' | 'webhook';
+  endpoint: string;
+  description: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StudioTaskRecord {
   id: string;
   title: string;
@@ -712,6 +723,20 @@ export const studioApi = {
       `/studio/providers/${encodeURIComponent(providerId)}`,
       { params: { organization_id: organizationId } }
     );
+    return res.data;
+  },
+
+  async listConnectors(organizationId = 'org_default'): Promise<StudioConnector[]> {
+    const res = await studioHttp.get<StudioConnector[]>('/studio/connectors', {
+      params: { organization_id: organizationId },
+    });
+    return res.data;
+  },
+
+  async createConnector(payload: Pick<StudioConnector, 'name' | 'type' | 'endpoint' | 'description'>, organizationId = 'org_default'): Promise<StudioConnector> {
+    const res = await studioHttp.post<StudioConnector>('/studio/connectors', payload, {
+      params: { organization_id: organizationId },
+    });
     return res.data;
   },
 

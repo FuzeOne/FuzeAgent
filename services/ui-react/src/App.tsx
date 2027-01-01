@@ -12,10 +12,8 @@ import {
   MessageSquare,
   Bot,
   Layers,
-  Sliders,
   Brain,
   ListTodo,
-  Shield,
   Palette,
   AlertTriangle,
   Search,
@@ -36,7 +34,6 @@ import CreateAgentModal from './components/CreateAgentModal';
 import AgentChatPanel from './components/AgentChatPanel';
 import TasksView from './components/TasksView';
 import BrainsMemoryHierarchy from './components/BrainsMemoryHierarchy';
-import SandboxesView from './components/SandboxesView';
 import EscalationsView from './components/EscalationsView';
 import AssignTaskModal from './components/AssignTaskModal';
 import { OrgProvider, useOrgContext } from './context/OrgContext';
@@ -45,15 +42,15 @@ import { api, createWebSocket } from './config/api';
 import {
   OrgChartFlowCanvas,
   AgentsGridView,
-  TemplatesAndImagesGrid,
   OrchestratorChatStudio,
-  AgentEnvSetupStudio,
   IntegrationsAndCodingStudio,
   ProjectsWorkspace,
   AgentPersonaAvatarStudio,
   SkillBuilder,
   Marketplace,
   ProvidersTab,
+  EnvironmentBuilder,
+  ConnectorBuilder,
   CommandPalette,
   ToastBanner,
   useStudioState,
@@ -128,6 +125,16 @@ const NAV_META: Record<
   providers: {
     title: 'Chat Providers',
     subtitle: 'Organization provider records and per-agent chat assignments',
+    group: 'Studio',
+  },
+  'environment-builder': {
+    title: 'Environment Builder',
+    subtitle: 'Configure agent environments, templates, images, and sandboxes',
+    group: 'Studio',
+  },
+  'connector-builder': {
+    title: 'Connector Builder',
+    subtitle: 'Add and manage MCP server and webhook connectors',
     group: 'Studio',
   },
   tasks: {
@@ -251,6 +258,8 @@ function FuzeAgentDashboard() {
 
   const sectionIsEnabled = useCallback((section: StudioNavSection) => {
     if (section === 'org-chart' || section === 'agents' || section === 'providers') return true;
+    if (section === 'environment-builder' || section === 'connector-builder') return true;
+    if (section === 'templates' || section === 'env-setup' || section === 'sandboxes') return false;
     if (section === 'skill-builder') return skillBuilderEnabled;
     if (section === 'marketplace') return marketplaceEnabled;
     const flag = OPTIONAL_TAB_FLAGS[section];
@@ -306,12 +315,11 @@ function FuzeAgentDashboard() {
         { id: 'agents', label: 'Agents Fleet', icon: '🤖', order: 3 },
         { id: 'projects', label: 'Projects', icon: '📁', order: 4 },
         { id: 'coding', label: 'GitHub & PR Studio', icon: '🚀', order: 5 },
-        { id: 'templates', label: 'Templates & Images', icon: '📦', order: 6 },
-        { id: 'env-setup', label: 'Agent Env Setup', icon: '⚙️', order: 7 },
+        { id: 'connector-builder', label: 'Connector Builder', icon: '🔌', order: 6 },
+        { id: 'environment-builder', label: 'Environment Builder', icon: '🧰', order: 7 },
         { id: 'brains', label: 'Brains & Memory', icon: '🧠', order: 8 },
         { id: 'personas', label: 'Persona Studio', icon: '🎨', order: 9 },
         { id: 'tasks', label: 'Tasks', icon: '📋', order: 10 },
-        { id: 'sandboxes', label: 'Sandboxes', icon: '🛡️', order: 11 },
         { id: 'escalations', label: 'Escalations', icon: '⚡', order: 12 },
         ...(skillBuilderEnabled ? [{ id: 'skill-builder', label: 'SkillBuilder', icon: '📚', order: 13 }] : []),
         ...(marketplaceEnabled ? [{ id: 'marketplace', label: 'Marketplace', icon: '🛍️', order: 14 }] : []),
@@ -323,14 +331,17 @@ function FuzeAgentDashboard() {
       overview: 'agents',
       workspace: 'chat',
       teams: 'org-chart',
-      builds: 'templates',
+      builds: 'environment-builder',
+      templates: 'environment-builder',
+      'env-setup': 'environment-builder',
+      sandboxes: 'environment-builder',
     };
 
     const handleHostNav = (e: any) => {
       const target = e.detail?.section || e.detail?.id || e.detail;
       if (typeof target === 'string') {
         const clean = target.replace(/^\/?(app\/)?fuzeagent\/?/, '').replace(/^\//, '');
-        if (clean in NAV_META) {
+        if (clean in NAV_META && sectionIsEnabled(clean as StudioNavSection)) {
           navigateTo(clean as StudioNavSection);
         } else if (clean in legacyMap) {
           navigateTo(legacyMap[clean]);
@@ -572,8 +583,8 @@ function FuzeAgentDashboard() {
     {
       label: 'Studio & Setup',
       items: [
-        { id: 'templates', label: 'Templates & Images', icon: <Layers size={16} /> },
-        { id: 'env-setup', label: 'Agent Env Setup', icon: <Sliders size={16} /> },
+        { id: 'connector-builder', label: 'Connector Builder', icon: <Cpu size={16} /> },
+        { id: 'environment-builder', label: 'Environment Builder', icon: <Layers size={16} /> },
         { id: 'brains', label: 'Brains & Memory', icon: <Brain size={16} />, badge: '4-Tier' },
         { id: 'personas', label: 'Persona Studio', icon: <Palette size={16} /> },
         ...(skillBuilderEnabled ? [{ id: 'skill-builder' as const, label: 'SkillBuilder', icon: <BookOpenCheck size={16} /> }] : []),
@@ -585,13 +596,6 @@ function FuzeAgentDashboard() {
       label: 'Operations',
       items: [
         { id: 'tasks', label: 'Task Orchestration', icon: <ListTodo size={16} /> },
-        {
-          id: 'sandboxes',
-          label: 'Active Sandboxes',
-          icon: <Shield size={16} />,
-          badge: String(activeExecutingCount),
-          badgeTone: 'live',
-        },
         {
           id: 'escalations',
           label: 'Escalations',
@@ -955,15 +959,8 @@ function FuzeAgentDashboard() {
             />
           )}
 
-          {activeSection === 'templates' && (
-            <TemplatesAndImagesGrid
-              onDeployFromBlueprint={() => setShowCreateModal(true)}
-              onConfigureEnvFromImage={() => navigateTo('env-setup')}
-            />
-          )}
-
-          {activeSection === 'env-setup' && (
-            <AgentEnvSetupStudio
+          {activeSection === 'environment-builder' && (
+            <EnvironmentBuilder
               agents={studioAgents}
               humans={humans}
               organizationId={currentOrganization?.id || 'org_default'}
@@ -974,7 +971,12 @@ function FuzeAgentDashboard() {
               onApplySandbox={applyAgentSandbox}
               onChatWithAgent={handleChatWithAgent}
               onManageBrains={handleManageBrains}
+              onDeployFromBlueprint={() => setShowCreateModal(true)}
             />
+          )}
+
+          {activeSection === 'connector-builder' && (
+            <ConnectorBuilder organizationId={currentOrganization?.id || 'org_default'} />
           )}
 
           {activeSection === 'brains' && <BrainsMemoryHierarchy />}
@@ -988,7 +990,6 @@ function FuzeAgentDashboard() {
               agents={studioAgents.map((agent) => ({ id: agent.id, name: agent.humanName }))}
             />
           )}
-          {activeSection === 'sandboxes' && <SandboxesView />}
           {activeSection === 'escalations' && <EscalationsView />}
         </main>
       </div>

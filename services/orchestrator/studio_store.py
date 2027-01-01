@@ -53,6 +53,7 @@ _ENTITY_TABLES: Dict[str, str] = {
     "blueprints": "studio_blueprints",
     "tasks": "studio_tasks",
     "projects": "studio_projects",
+    "connectors": "studio_connectors",
 }
 
 _tables_ready: bool = False
@@ -1447,6 +1448,7 @@ _SEED_BY_ENTITY: Dict[str, List[Dict[str, Any]]] = {
     "blueprints": DEFAULT_BLUEPRINTS,
     "tasks": DEFAULT_TASKS,
     "projects": DEFAULT_PROJECTS,
+    "connectors": [],
 }
 
 # All built-in agents start on the working free provider. The unconfigured
@@ -1475,6 +1477,7 @@ def _ensure_mem_org(organization_id: str) -> Dict[str, Any]:
             "blueprints": {b["id"]: copy.deepcopy(b) for b in DEFAULT_BLUEPRINTS},
             "tasks": {t["id"]: copy.deepcopy(t) for t in DEFAULT_TASKS},
             "projects": _MEM_PROJECTS[organization_id],
+            "connectors": {},
             "chat": {
                 tid: copy.deepcopy(msgs) for tid, msgs in DEFAULT_CHAT_MESSAGES.items()
             },
@@ -1569,6 +1572,18 @@ async def _ensure_studio_tables(conn: Any) -> None:
         )
         """)
     await conn.execute("""
+        CREATE TABLE IF NOT EXISTS studio_connectors (
+            id TEXT PRIMARY KEY,
+            organization_id TEXT NOT NULL,
+            payload JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """)
+    await conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_studio_connectors_org_updated
+        ON studio_connectors (organization_id, updated_at DESC, id)
+        """)
+    await conn.execute("""
         CREATE TABLE IF NOT EXISTS studio_chat_messages (
             id TEXT PRIMARY KEY,
             thread_id TEXT NOT NULL,
@@ -1626,6 +1641,7 @@ _SQL_COUNT: Dict[str, str] = {
     "blueprints": "SELECT COUNT(*) FROM studio_blueprints WHERE organization_id = $1",
     "tasks": "SELECT COUNT(*) FROM studio_tasks WHERE organization_id = $1",
     "projects": "SELECT COUNT(*) FROM studio_projects WHERE organization_id = $1",
+    "connectors": "SELECT COUNT(*) FROM studio_connectors WHERE organization_id = $1",
 }
 
 _SQL_SEED_INSERT: Dict[str, str] = {
@@ -1653,6 +1669,10 @@ _SQL_SEED_INSERT: Dict[str, str] = {
         "INSERT INTO studio_projects (id, organization_id, payload, updated_at) "
         "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
     ),
+    "connectors": (
+        "INSERT INTO studio_connectors (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) ON CONFLICT (id) DO NOTHING"
+    ),
 }
 
 _SQL_LIST: Dict[str, str] = {
@@ -1662,6 +1682,7 @@ _SQL_LIST: Dict[str, str] = {
     "blueprints": "SELECT payload FROM studio_blueprints WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "tasks": "SELECT payload FROM studio_tasks WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
     "projects": "SELECT payload FROM studio_projects WHERE organization_id = $1 ORDER BY updated_at ASC, id ASC",
+    "connectors": "SELECT payload FROM studio_connectors WHERE organization_id = $1 ORDER BY updated_at DESC, id ASC",
 }
 
 _SQL_GET: Dict[str, str] = {
@@ -1671,6 +1692,7 @@ _SQL_GET: Dict[str, str] = {
     "blueprints": "SELECT payload FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
     "tasks": "SELECT payload FROM studio_tasks WHERE id = $1 AND organization_id = $2",
     "projects": "SELECT payload FROM studio_projects WHERE id = $1 AND organization_id = $2",
+    "connectors": "SELECT payload FROM studio_connectors WHERE id = $1 AND organization_id = $2",
 }
 
 _SQL_UPSERT: Dict[str, str] = {
@@ -1711,6 +1733,12 @@ _SQL_UPSERT: Dict[str, str] = {
         "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
         "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
     ),
+    "connectors": (
+        "INSERT INTO studio_connectors (id, organization_id, payload, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, NOW()) "
+        "ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, "
+        "organization_id = EXCLUDED.organization_id, updated_at = NOW()"
+    ),
 }
 
 _SQL_DELETE: Dict[str, str] = {
@@ -1720,6 +1748,7 @@ _SQL_DELETE: Dict[str, str] = {
     "blueprints": "DELETE FROM studio_blueprints WHERE id = $1 AND organization_id = $2",
     "tasks": "DELETE FROM studio_tasks WHERE id = $1 AND organization_id = $2",
     "projects": "DELETE FROM studio_projects WHERE id = $1 AND organization_id = $2",
+    "connectors": "DELETE FROM studio_connectors WHERE id = $1 AND organization_id = $2",
 }
 
 
@@ -1966,6 +1995,21 @@ async def _delete_entity(
 # ---------------------------------------------------------------------------
 # Public CRUD API — Bootstrap
 # ---------------------------------------------------------------------------
+
+
+async def list_connectors(organization_id: str = DEFAULT_ORG_ID) -> List[Dict[str, Any]]:
+    connectors, _ = await _list_entity("connectors", organization_id)
+    return connectors
+
+
+async def create_connector(
+    payload: Dict[str, Any], organization_id: str = DEFAULT_ORG_ID
+) -> Dict[str, Any]:
+    record = copy.deepcopy(payload)
+    record.setdefault("id", generate_id("connector"))
+    record.setdefault("createdAt", _utc_now_iso())
+    record["updatedAt"] = _utc_now_iso()
+    return await _upsert_entity("connectors", record, "connector", organization_id)
 
 
 async def bootstrap_studio(organization_id: str = DEFAULT_ORG_ID) -> Dict[str, Any]:

@@ -20,6 +20,7 @@ import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Union
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -196,6 +197,32 @@ class AgentEnvConfigurationModel(BaseModel):
     systemPrompt: str = ""
     costThresholdUsd: float = 5.0
     requiresApprovalForDestructive: bool = True
+
+
+class ConnectorCreateModel(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    type: Literal["mcp", "webhook"]
+    endpoint: str = Field(..., min_length=1, max_length=2048)
+    description: str = Field(default="", max_length=500)
+    enabled: bool = True
+
+    @field_validator("name", "endpoint", mode="before")
+    @classmethod
+    def trim_required_strings(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("endpoint")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            raise ValueError("Endpoint must be an HTTP(S) URL without embedded credentials.")
+        return value
 
 
 class AgentMetricsModel(BaseModel):
@@ -1278,6 +1305,23 @@ async def delete_provider(
 ):
     return await studio_store.delete_provider(
         provider_id, organization_id=organization_id
+    )
+
+
+@router.get("/connectors", summary="List Organization Connectors")
+async def list_connectors(
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.list_connectors(organization_id=organization_id)
+
+
+@router.post("/connectors", summary="Create an MCP or webhook connector")
+async def create_connector(
+    payload: ConnectorCreateModel,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+):
+    return await studio_store.create_connector(
+        payload.model_dump(exclude_none=True), organization_id=organization_id
     )
 
 
