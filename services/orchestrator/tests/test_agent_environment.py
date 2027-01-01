@@ -1,8 +1,9 @@
 from types import SimpleNamespace
 
 import pytest
-from agent_environment import AgentEnvironmentConflict, AgentEnvironmentManager
 from kubernetes.client.rest import ApiException
+
+from agent_environment import AgentEnvironmentConflict, AgentEnvironmentManager
 
 
 class FakeNetwork:
