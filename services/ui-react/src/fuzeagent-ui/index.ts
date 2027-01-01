@@ -31,6 +31,8 @@ export { AgentPersonaAvatarStudio } from './AgentPersonaAvatarStudio';
 export { default as SkillBuilder } from './SkillBuilder';
 export { default as Marketplace } from './Marketplace';
 export { default as ProvidersTab } from './ProvidersTab';
+export { default as EnvironmentBuilder } from './EnvironmentBuilder';
+export { default as ConnectorBuilder } from './ConnectorBuilder';
 
 // Reusable UI Primitives & Backend-Hydrated Studio Hook
 export * from './components';

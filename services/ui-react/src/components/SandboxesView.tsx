@@ -18,56 +18,12 @@ interface ActiveSandbox {
   logs: string[];
 }
 
-const INITIAL_SANDBOXES: ActiveSandbox[] = [
-  {
-    id: 'sbx-py-7721',
-    podName: 'agent-sbx-python-dev-prod',
-    agentName: 'Python Developer Agent',
-    templateId: 'claude-runner-base:latest',
-    team: 'Core Engineering',
-    status: 'running',
-    uptimeSeconds: 420,
-    timeoutSeconds: 1800,
-    cpuPercent: 14.2,
-    memoryMb: 512,
-    memoryLimitMb: 4096,
-    lastEvent: 'Running pytest tests/test_fuzekeys_bridge.py',
-    logs: [
-      '[session-relay] Agent Python Dev #1 starting, relay: wss://fuzeagent.prod.fuzefront.com/ws/stream',
-      '[init] Starting Python sandbox container...',
-      '[init] Synchronizing zero-exposure secrets from FuzeKeys API...',
-      '[runner] Received task: "Implement zero-exposure credential relay"',
-      '[claude] Inspecting tests/test_fuzekeys_bridge.py...',
-      '[tool_call] exec: pytest -v tests/test_fuzekeys_bridge.py',
-      '[output] ================= 4 passed in 0.42s ================='
-    ]
-  },
-  {
-    id: 'sbx-react-3190',
-    podName: 'agent-sbx-docker-builder',
-    agentName: 'App Builder Sandbox',
-    templateId: 'fuzeagent-builder:v1.2',
-    team: 'DevOps & SRE',
-    status: 'idle',
-    uptimeSeconds: 980,
-    timeoutSeconds: 1800,
-    cpuPercent: 4.1,
-    memoryMb: 528,
-    memoryLimitMb: 4096,
-    lastEvent: 'Idle: waiting for next prompt on centralized bus',
-    logs: [
-      '[session-relay] Connected to centralized event bus',
-      '[init] React & TypeScript Agent sandbox ready',
-      '[runner] Vite build succeeded with 0 errors in 1.4s',
-      '[stream] Waiting for user input via FuzeFront portal chat...'
-    ]
-  }
-];
-
 export const SandboxesView: React.FC = () => {
-  const [sandboxes, setSandboxes] = useState<ActiveSandbox[]>(INITIAL_SANDBOXES);
-  const [selectedSandboxId, setSelectedSandboxId] = useState<string>(INITIAL_SANDBOXES[0].id);
+  const [sandboxes, setSandboxes] = useState<ActiveSandbox[]>([]);
+  const [selectedSandboxId, setSelectedSandboxId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   // Sync live sandboxes from orchestrator backend
   useEffect(() => {
@@ -75,26 +31,32 @@ export const SandboxesView: React.FC = () => {
     const fetchLiveSandboxes = async () => {
       try {
         const live = await api.getSandboxes();
-        if (Array.isArray(live) && live.length > 0 && isMounted) {
+        if (Array.isArray(live) && isMounted) {
+          setLoadError(null);
           const mapped: ActiveSandbox[] = live.map((s: any) => ({
             id: s.id,
             podName: s.podName || s.id,
             agentName: s.name || s.templateId,
             templateId: s.templateId,
-            team: 'Core Engineering',
+            team: s.team || '',
             status: s.status === 'running' ? 'running' : 'idle',
             uptimeSeconds: Math.max(1, (s.timeoutSeconds || 1800) - (s.secondsRemaining || 1800)),
             timeoutSeconds: s.timeoutSeconds || 1800,
-            cpuPercent: 14.2,
-            memoryMb: 512,
-            memoryLimitMb: 4096,
+            cpuPercent: Number(s.cpuPercent) || 0,
+            memoryMb: Number(s.memoryMb) || 0,
+            memoryLimitMb: Number(s.memoryLimitMb) || 0,
             lastEvent: s.currentTask || 'Ready for tasks',
-            logs: s.logs || [],
+            logs: Array.isArray(s.logs) ? s.logs : [],
           }));
           setSandboxes(mapped);
+          setSelectedSandboxId((selected) => mapped.some((sandbox) => sandbox.id === selected) ? selected : mapped[0]?.id || null);
+          setLoading(false);
         }
-      } catch {
-        // keep fallback
+      } catch (error) {
+        if (isMounted) {
+          setLoadError(error instanceof Error ? error.message : 'Sandbox data could not be loaded.');
+          setLoading(false);
+        }
       }
     };
 
@@ -218,7 +180,7 @@ export const SandboxesView: React.FC = () => {
             className="p-8 text-center text-xs"
             style={{ color: 'var(--text-secondary, #9fa9bc)' }}
           >
-            No active agent sandboxes running. Launch a new container from the Image Registry or deploy an Agent Blueprint.
+            {loading ? 'Loading sandbox state…' : loadError ? `Sandbox state could not be loaded: ${loadError}` : 'No active agent sandboxes are reported by the orchestrator.'}
           </div>
         ) : (
           sandboxes.map(sb => {

@@ -18,6 +18,8 @@ export type StudioNavSection =
   | 'personas'
   | 'skill-builder'
   | 'marketplace'
+  | 'environment-builder'
+  | 'connector-builder'
   | 'providers'
   | 'escalations';
 
