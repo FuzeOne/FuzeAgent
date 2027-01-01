@@ -8,9 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
+
 import studio_router
 import studio_store
-from fastapi import HTTPException
 
 PROVIDER_FIXTURE_VALUE = "provider-fixture-value"
 
