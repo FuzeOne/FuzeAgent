@@ -221,7 +221,9 @@ class ConnectorCreateModel(BaseModel):
             or parsed.username is not None
             or parsed.password is not None
         ):
-            raise ValueError("Endpoint must be an HTTP(S) URL without embedded credentials.")
+            raise ValueError(
+                "Endpoint must be an HTTP(S) URL without embedded credentials."
+            )
         return value
 
 

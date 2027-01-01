@@ -1997,7 +1997,9 @@ async def _delete_entity(
 # ---------------------------------------------------------------------------
 
 
-async def list_connectors(organization_id: str = DEFAULT_ORG_ID) -> List[Dict[str, Any]]:
+async def list_connectors(
+    organization_id: str = DEFAULT_ORG_ID,
+) -> List[Dict[str, Any]]:
     connectors, _ = await _list_entity("connectors", organization_id)
     return connectors
 
