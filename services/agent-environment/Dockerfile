@@ -10,12 +10,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 agent \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /bin/bash agent \
-    && mkdir -p /workspace /tmp/tmux \
-    && chown -R 10001:10001 /workspace /tmp/tmux
+    && mkdir -p /workspace /run/agent-tmux \
+    && chown -R 10001:10001 /workspace /run/agent-tmux
 
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/workspace/.home \
-    TMUX_TMPDIR=/tmp/tmux
+    TMUX_TMPDIR=/run/agent-tmux
 
 CMD ["sleep", "infinity"]

@@ -81,7 +81,8 @@ def test_environment_policy_is_created_before_nonroot_pod_with_restricted_spec()
     manager = AgentEnvironmentManager.__new__(AgentEnvironmentManager)
     manager.namespace = "test"
     manager.image = "example.test/agent-env:test"
-    manager.image_pull_secret = "test-pull"
+    registry_ref = "registry"
+    manager.image_pull_secret = registry_ref
     manager.core = FakeCore(calls)
     manager.network = FakeNetwork(calls)
 

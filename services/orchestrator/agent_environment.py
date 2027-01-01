@@ -204,12 +204,12 @@ class AgentEnvironmentManager:
                             "command": [
                                 "/bin/sh",
                                 "-c",
-                                "mkdir -p /tmp/tmux /workspace/.home && exec sleep infinity",
+                                "mkdir -p /run/agent-tmux /workspace/.home && exec sleep infinity",
                             ],
                             "env": [
                                 {"name": "HOME", "value": "/workspace/.home"},
                                 {"name": "SHELL", "value": "/bin/bash"},
-                                {"name": "TMUX_TMPDIR", "value": "/tmp/tmux"},
+                                {"name": "TMUX_TMPDIR", "value": "/run/agent-tmux"},
                                 {
                                     "name": "PATH",
                                     "value": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -234,7 +234,7 @@ class AgentEnvironmentManager:
                             },
                             "volumeMounts": [
                                 {"name": "workspace", "mountPath": "/workspace"},
-                                {"name": "tmp", "mountPath": "/tmp"},
+                                {"name": "tmp", "mountPath": "/run/agent-tmux"},
                             ],
                         }
                     ],
