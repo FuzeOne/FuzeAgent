@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Union
 from urllib.parse import urlsplit
@@ -112,7 +113,25 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/studio", tags=["studio-3.0"])
+
+@asynccontextmanager
+async def _agent_environment_lifespan(app: Any):
+    task = asyncio.create_task(
+        agent_environment_reconciler(), name="agent-environment-reconciler"
+    )
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+router = APIRouter(
+    prefix="/api/studio", tags=["studio-3.0"], lifespan=_agent_environment_lifespan
+)
 tasks_compat_router = APIRouter(prefix="/api", tags=["tasks-compat"])
 
 
@@ -341,6 +360,11 @@ class AgentTerminalOpenRequest(BaseModel):
 
 class AgentTerminalCommandRequest(BaseModel):
     command: str = Field(..., min_length=1, max_length=8192)
+
+
+class AgentEnvironmentMCPRequest(BaseModel):
+    tool_name: str = Field(..., min_length=1, max_length=120)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
 
 
 async def _authorize_agent_environment(
@@ -1607,9 +1631,34 @@ async def call_agent_environment_mcp_tool(
         raise _environment_error(exc) from exc
 
 
+@router.post("/mcp/call-tool", summary="Call a Studio MCP tool")
+async def call_studio_mcp_tool(
+    payload: AgentEnvironmentMCPRequest,
+    user: CurrentUser = Depends(get_current_user),
+):
+    if payload.tool_name != "agent_environment_terminal":
+        raise HTTPException(status_code=404, detail="Studio MCP tool not found")
+    return await call_agent_environment_mcp_tool(payload.arguments, user)
+
+
 async def reconcile_agent_environments() -> None:
     """Idempotently create an isolated environment for every stored Studio agent."""
-    organizations = await studio_store.list_agent_organizations()
+    await studio_store.list_agents(studio_store.DEFAULT_ORG_ID)
+    try:
+        async with studio_store.get_db_connection() as conn:
+            rows = await conn.fetch(
+                "SELECT DISTINCT organization_id FROM studio_agents "
+                "ORDER BY organization_id"
+            )
+        organizations = [
+            str(row["organization_id"]) for row in rows if row["organization_id"]
+        ]
+    except Exception as exc:
+        logger.warning(
+            "Could not enumerate stored agent organizations for environments: %s",
+            type(exc).__name__,
+        )
+        organizations = [studio_store.DEFAULT_ORG_ID]
     for organization_id in organizations:
         for agent in await studio_store.list_agents(organization_id):
             agent_id = str(agent.get("id") or "")
