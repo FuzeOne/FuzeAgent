@@ -33,6 +33,8 @@ spec:
           env:
             - name: FUZEAGENT_API_URL
               value: "http://hierarchy-api:{{ .Values.hierarchyApi.port }}"
+            - name: AGENT_ENVIRONMENT_API_URL
+              value: "http://orchestrator:{{ .Values.orchestrator.port }}"
             - name: PYTHONUNBUFFERED
               value: "1"
             - name: OTEL_EXPORTER_OTLP_ENDPOINT

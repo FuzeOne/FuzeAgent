@@ -112,6 +112,29 @@ class FuzeAgentMCPServer:
                 },
             ),
             MCPTool(
+                name="agent_environment_terminal",
+                description=(
+                    "Open, list, run commands in, read output from, or close a "
+                    "persistent terminal in one agent's isolated environment. "
+                    "Commands run only inside that agent's restricted container."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "organization_id": {"type": "string"},
+                        "agent_id": {"type": "string"},
+                        "operation": {
+                            "type": "string",
+                            "enum": ["open", "list", "run", "output", "close"],
+                        },
+                        "terminal_id": {"type": "string"},
+                        "command": {"type": "string"},
+                        "lines": {"type": "integer", "minimum": 1, "maximum": 500},
+                    },
+                    "required": ["organization_id", "agent_id", "operation"],
+                },
+            ),
+            MCPTool(
                 name="get_task_context",
                 description="Get comprehensive context for a task including history and related tasks",
                 input_schema={

@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
 COPY server.py .
+COPY agent_environment_mcp.py .
 COPY README.md .
 
 # Create non-root user
@@ -28,4 +29,4 @@ EXPOSE 8001
 ENV FUZEAGENT_API_URL=http://localhost:8000
 
 # Default command (can be overridden)
-CMD ["python", "server.py", "--transport", "sse", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["python", "agent_environment_mcp.py", "--host", "0.0.0.0", "--port", "8001"]
