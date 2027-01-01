@@ -14,6 +14,7 @@ Provides complete CRUD and orchestration APIs for:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -24,7 +25,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 try:
@@ -43,9 +44,40 @@ except ImportError:
     import studio_store
 
 try:
-    from .auth import CurrentUser, platform_security_enabled
+    from .auth import (
+        ACTION_DEPLOY,
+        ACTION_READ,
+        RESOURCE_AGENT,
+        CurrentUser,
+        get_current_user,
+        platform_security_enabled,
+        require_org_permission,
+    )
 except ImportError:
-    from auth import CurrentUser, platform_security_enabled
+    from auth import (
+        ACTION_DEPLOY,
+        ACTION_READ,
+        RESOURCE_AGENT,
+        CurrentUser,
+        get_current_user,
+        platform_security_enabled,
+        require_org_permission,
+    )
+
+try:
+    from .agent_environment import (
+        AgentEnvironmentConflict,
+        AgentEnvironmentError,
+        AgentEnvironmentUnavailable,
+        agent_environment_manager,
+    )
+except ImportError:
+    from agent_environment import (
+        AgentEnvironmentConflict,
+        AgentEnvironmentError,
+        AgentEnvironmentUnavailable,
+        agent_environment_manager,
+    )
 
 try:
     from . import integrations_store
@@ -299,6 +331,47 @@ class AgentEnvUpdateRequest(BaseModel):
     systemPrompt: Optional[str] = None
     costThresholdUsd: Optional[float] = None
     requiresApprovalForDestructive: Optional[bool] = None
+
+
+class AgentTerminalOpenRequest(BaseModel):
+    terminal_id: str = Field(
+        ..., min_length=1, max_length=48, pattern=r"^[a-zA-Z0-9_-]+$"
+    )
+
+
+class AgentTerminalCommandRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=8192)
+
+
+async def _authorize_agent_environment(
+    agent_id: str,
+    organization_id: str,
+    user: CurrentUser,
+    action: str,
+) -> Dict[str, Any]:
+    agent = await studio_store.get_agent(agent_id, organization_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+    await require_org_permission(
+        organization_id,
+        user,
+        action=action,
+        resource=RESOURCE_AGENT,
+        resource_key=agent_id,
+    )
+    return agent
+
+
+def _environment_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, AgentEnvironmentConflict):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, AgentEnvironmentUnavailable):
+        return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, AgentEnvironmentError):
+        return HTTPException(status_code=404, detail=str(exc))
+    return HTTPException(status_code=503, detail="Agent environment operation failed")
 
 
 class SandboxApplyRequest(AgentEnvUpdateRequest):
@@ -1332,9 +1405,28 @@ async def create_agent(
     payload: StudioAgentModel,
     organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
 ):
-    return await studio_store.upsert_agent(
+    agent = await studio_store.upsert_agent(
         payload.model_dump(exclude_none=True), organization_id=organization_id
     )
+    try:
+        tools = list(agent.get("tools") or [])
+        if "agent_environment_terminal" not in tools:
+            tools.append("agent_environment_terminal")
+            agent = (
+                await studio_store.update_agent_env(
+                    str(agent["id"]), {"tools": tools}, organization_id=organization_id
+                )
+                or agent
+            )
+        agent["environment"] = await agent_environment_manager.ensure_environment(
+            organization_id, str(agent["id"])
+        )
+    except AgentEnvironmentError as exc:
+        logger.exception(
+            "Created agent %s but environment provisioning failed", agent.get("id")
+        )
+        agent["environment"] = {"ready": False, "error": str(exc)}
+    return agent
 
 
 @router.get("/agents/{agent_id}", summary="Get Studio Agent")
@@ -1346,6 +1438,212 @@ async def get_agent(
     if not agent:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
     return agent
+
+
+@router.get(
+    "/agents/{agent_id}/environment",
+    summary="Get or create an isolated agent environment",
+)
+async def get_agent_environment(
+    agent_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _authorize_agent_environment(agent_id, organization_id, user, ACTION_READ)
+    try:
+        environment = await agent_environment_manager.get_environment(
+            organization_id, agent_id
+        )
+        if environment is None:
+            raise HTTPException(
+                status_code=404, detail="Agent environment has not been provisioned yet"
+            )
+        return environment
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+@router.get(
+    "/agents/{agent_id}/environment/terminals",
+    summary="List persistent agent terminals",
+)
+async def list_agent_terminals(
+    agent_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _authorize_agent_environment(agent_id, organization_id, user, ACTION_READ)
+    try:
+        terminals = await agent_environment_manager.list_terminals(
+            organization_id, agent_id
+        )
+        return {"agentId": agent_id, "terminals": terminals}
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+@router.post(
+    "/agents/{agent_id}/environment/terminals",
+    summary="Open a persistent agent terminal",
+)
+async def open_agent_terminal(
+    agent_id: str,
+    payload: AgentTerminalOpenRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _authorize_agent_environment(agent_id, organization_id, user, ACTION_DEPLOY)
+    try:
+        return await agent_environment_manager.open_terminal(
+            organization_id, agent_id, payload.terminal_id
+        )
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+@router.post(
+    "/agents/{agent_id}/environment/terminals/{terminal_id}/commands",
+    summary="Run a command in an agent terminal",
+)
+async def run_agent_terminal_command(
+    agent_id: str,
+    terminal_id: str,
+    payload: AgentTerminalCommandRequest,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _authorize_agent_environment(agent_id, organization_id, user, ACTION_DEPLOY)
+    try:
+        return await agent_environment_manager.run_command(
+            organization_id, agent_id, terminal_id, payload.command
+        )
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+@router.get(
+    "/agents/{agent_id}/environment/terminals/{terminal_id}/output",
+    summary="Read agent terminal output",
+)
+async def get_agent_terminal_output(
+    agent_id: str,
+    terminal_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    lines: int = Query(default=100, ge=1, le=500),
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _authorize_agent_environment(agent_id, organization_id, user, ACTION_READ)
+    try:
+        return await agent_environment_manager.terminal_output(
+            organization_id, agent_id, terminal_id, lines
+        )
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+@router.delete(
+    "/agents/{agent_id}/environment/terminals/{terminal_id}",
+    summary="Close an agent terminal",
+)
+async def close_agent_terminal(
+    agent_id: str,
+    terminal_id: str,
+    organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
+    user: CurrentUser = Depends(get_current_user),
+):
+    await _authorize_agent_environment(agent_id, organization_id, user, ACTION_DEPLOY)
+    try:
+        return await agent_environment_manager.close_terminal(
+            organization_id, agent_id, terminal_id
+        )
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+async def call_agent_environment_mcp_tool(
+    arguments: Dict[str, Any], user: CurrentUser
+) -> Dict[str, Any]:
+    """Validated MCP entrypoint; the MCP gateway itself never supplies identity."""
+    organization_id = str(arguments.get("organization_id") or "")
+    agent_id = str(arguments.get("agent_id") or "")
+    operation = arguments.get("operation")
+    terminal_id = str(arguments.get("terminal_id") or "")
+    if not organization_id or not agent_id:
+        raise HTTPException(
+            status_code=400, detail="organization_id and agent_id are required"
+        )
+    if operation not in {"open", "list", "run", "output", "close"}:
+        raise HTTPException(status_code=400, detail="Unsupported terminal operation")
+    action = ACTION_READ if operation in {"list", "output"} else ACTION_DEPLOY
+    await _authorize_agent_environment(agent_id, organization_id, user, action)
+    try:
+        if operation == "list":
+            return {
+                "agentId": agent_id,
+                "terminals": await agent_environment_manager.list_terminals(
+                    organization_id, agent_id
+                ),
+            }
+        if operation == "open":
+            return await agent_environment_manager.open_terminal(
+                organization_id, agent_id, terminal_id
+            )
+        if operation == "run":
+            return await agent_environment_manager.run_command(
+                organization_id,
+                agent_id,
+                terminal_id,
+                str(arguments.get("command") or ""),
+            )
+        if operation == "output":
+            lines = int(arguments.get("lines") or 100)
+            return await agent_environment_manager.terminal_output(
+                organization_id, agent_id, terminal_id, lines
+            )
+        return await agent_environment_manager.close_terminal(
+            organization_id, agent_id, terminal_id
+        )
+    except (AgentEnvironmentError, ValueError) as exc:
+        raise _environment_error(exc) from exc
+
+
+async def reconcile_agent_environments() -> None:
+    """Idempotently create an isolated environment for every stored Studio agent."""
+    organizations = await studio_store.list_agent_organizations()
+    for organization_id in organizations:
+        for agent in await studio_store.list_agents(organization_id):
+            agent_id = str(agent.get("id") or "")
+            if not agent_id:
+                continue
+            tools = list(agent.get("tools") or [])
+            if "agent_environment_terminal" not in tools:
+                tools.append("agent_environment_terminal")
+                try:
+                    await studio_store.update_agent_env(
+                        agent_id, {"tools": tools}, organization_id=organization_id
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to assign terminal MCP tool to agent %s", agent_id
+                    )
+            try:
+                await agent_environment_manager.ensure_environment(
+                    organization_id, agent_id
+                )
+            except AgentEnvironmentError:
+                logger.exception(
+                    "Failed to reconcile environment for agent %s", agent_id
+                )
+
+
+async def agent_environment_reconciler() -> None:
+    """Retry missing agent environments after transient Kubernetes/API failures."""
+    while True:
+        try:
+            await reconcile_agent_environments()
+        except Exception:
+            logger.exception("Agent environment reconciliation failed")
+        await asyncio.sleep(120)
 
 
 @router.put("/agents/{agent_id}", summary="Update Studio Agent")
@@ -1367,6 +1665,12 @@ async def delete_agent(
     deleted = await studio_store.delete_agent(agent_id, organization_id=organization_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
+    try:
+        await agent_environment_manager.delete_environment(organization_id, agent_id)
+    except AgentEnvironmentError:
+        logger.exception(
+            "Deleted agent %s but failed to clean up its environment", agent_id
+        )
     return {"status": "deleted", "id": agent_id}
 
 
