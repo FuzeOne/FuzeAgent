@@ -13,7 +13,7 @@ function chatErrorMessage(error: unknown, fallback: string): string {
 }
 
 export interface AgentChatPanelProps {
-  agent: Pick<StudioAgent, 'id' | 'humanName' | 'roleTitle'> | null;
+  agent: Pick<StudioAgent, 'id' | 'humanName' | 'roleTitle'> & { tools?: string[] } | null;
   organizationId: string;
   onClose: () => void;
 }
@@ -76,6 +76,7 @@ export default function AgentChatPanel({ agent, organizationId, onClose }: Agent
   };
 
   if (!agent) return null;
+  const terminalConnected = (agent.tools || []).includes('agent_environment_terminal');
 
   return (
     <section
@@ -88,7 +89,7 @@ export default function AgentChatPanel({ agent, organizationId, onClose }: Agent
           <div className="fa-agent-chat__avatar" aria-hidden="true">{agent.humanName.trim().charAt(0).toUpperCase()}</div>
           <div className="fa-agent-chat__title-wrap">
             <strong>{agent.humanName}</strong>
-            <span>{agent.roleTitle} · Plain model chat</span>
+            <span>{agent.roleTitle} · {terminalConnected ? 'Isolated terminal connected' : 'Plain model chat'}</span>
           </div>
         </div>
         <div className="fa-agent-chat__header-actions">
@@ -108,7 +109,9 @@ export default function AgentChatPanel({ agent, organizationId, onClose }: Agent
       </header>
 
       <div className="fa-agent-chat__scope-note">
-        This conversation is saved to your workspace. No skills or tools are connected.
+        {terminalConnected
+          ? 'This conversation is saved to your workspace. The agent can use its isolated Ubuntu terminal when you ask it to run commands.'
+          : 'This conversation is saved to your workspace. No skills or tools are connected.'}
       </div>
 
       <div className="fa-agent-chat__messages" ref={scrollRef} aria-label="Conversation messages">
@@ -127,6 +130,18 @@ export default function AgentChatPanel({ agent, organizationId, onClose }: Agent
               <time>{message.timestamp}</time>
             </div>
             <div className="fa-agent-chat__message-content">{message.content}</div>
+            {!!message.toolCalls?.length && (
+              <details className="fa-agent-chat__tool-calls">
+                <summary>{message.toolCalls.length} terminal action{message.toolCalls.length === 1 ? '' : 's'}</summary>
+                {message.toolCalls.map((call, index) => (
+                  <div className="fa-agent-chat__tool-call" key={call.id || `${message.id}-${index}`}>
+                    <code>{call.command || call.toolName}</code>
+                    <span className={call.status === 'error' ? 'is-error' : 'is-success'}>{call.status || 'completed'}</span>
+                    {call.output && <pre>{call.output}</pre>}
+                  </div>
+                ))}
+              </details>
+            )}
           </article>
         ))}
         {sending && <div className="fa-agent-chat__state">{agent.humanName} is responding…</div>}
