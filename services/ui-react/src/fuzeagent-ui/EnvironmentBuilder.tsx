@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Layers, Shield, Sliders } from 'lucide-react';
+import { Layers, Shield, Sliders, Terminal } from 'lucide-react';
 import AgentEnvSetupStudio from './AgentEnvSetupStudio';
 import TemplatesAndImagesGrid from './TemplatesAndImagesGrid';
 import SandboxesView from '../components/SandboxesView';
 import type { AgentEnvSetupStudioProps } from './AgentEnvSetupStudio';
+import AgentTerminalsPanel from './AgentTerminalsPanel';
 
-type EnvironmentArea = 'agent' | 'templates' | 'sandboxes';
+type EnvironmentArea = 'agent' | 'templates' | 'sandboxes' | 'terminals';
 
 interface EnvironmentBuilderProps extends AgentEnvSetupStudioProps {
   onDeployFromBlueprint: () => void;
@@ -17,6 +18,7 @@ export default function EnvironmentBuilder({ onDeployFromBlueprint, ...props }: 
     { id: 'agent', label: 'Agent environments', icon: Sliders },
     { id: 'templates', label: 'Templates & images', icon: Layers },
     { id: 'sandboxes', label: 'Sandboxes', icon: Shield },
+    { id: 'terminals', label: 'Agent terminals', icon: Terminal },
   ];
 
   return (
@@ -44,6 +46,9 @@ export default function EnvironmentBuilder({ onDeployFromBlueprint, ...props }: 
           />
         )}
         {area === 'sandboxes' && <SandboxesView />}
+        {area === 'terminals' && (
+          <AgentTerminalsPanel agents={props.agents} organizationId={props.organizationId ?? 'org_default'} />
+        )}
       </div>
     </section>
   );

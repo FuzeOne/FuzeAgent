@@ -73,6 +73,29 @@ export interface StudioStats {
   [key: string]: number | string | undefined;
 }
 
+export interface AgentEnvironmentStatus {
+  agentId: string;
+  organizationId: string;
+  podName: string;
+  image: string;
+  phase: string;
+  ready: boolean;
+  security: {
+    network: string;
+    runAsNonRoot: boolean;
+    capabilities: string;
+    serviceAccountToken: boolean;
+    readOnlyRootFilesystem: boolean;
+  };
+  workspacePersistence: string;
+}
+
+export interface AgentTerminal {
+  id: string;
+  created?: string;
+  attached?: string;
+}
+
 export interface StudioConnector {
   id: string;
   name: string;
@@ -771,6 +794,54 @@ export const studioApi = {
       `/studio/agents/${encodeURIComponent(id)}`
     );
     return { deleted: res.data?.deleted ?? true, id: res.data?.id ?? id };
+  },
+
+  async getAgentEnvironment(agentId: string, organizationId = 'org_default'): Promise<AgentEnvironmentStatus> {
+    const res = await studioHttp.get<AgentEnvironmentStatus>(
+      `/studio/agents/${encodeURIComponent(agentId)}/environment`,
+      { params: { organization_id: organizationId } }
+    );
+    return res.data;
+  },
+
+  async listAgentTerminals(agentId: string, organizationId = 'org_default'): Promise<AgentTerminal[]> {
+    const res = await studioHttp.get<{ terminals: AgentTerminal[] }>(
+      `/studio/agents/${encodeURIComponent(agentId)}/environment/terminals`,
+      { params: { organization_id: organizationId } }
+    );
+    return res.data.terminals;
+  },
+
+  async openAgentTerminal(agentId: string, terminalId: string, organizationId = 'org_default'): Promise<void> {
+    await studioHttp.post(
+      `/studio/agents/${encodeURIComponent(agentId)}/environment/terminals`,
+      { terminal_id: terminalId },
+      { params: { organization_id: organizationId } }
+    );
+  },
+
+  async runAgentTerminalCommand(agentId: string, terminalId: string, command: string, organizationId = 'org_default'): Promise<string> {
+    const res = await studioHttp.post<{ output: string }>(
+      `/studio/agents/${encodeURIComponent(agentId)}/environment/terminals/${encodeURIComponent(terminalId)}/commands`,
+      { command },
+      { params: { organization_id: organizationId } }
+    );
+    return res.data.output;
+  },
+
+  async getAgentTerminalOutput(agentId: string, terminalId: string, organizationId = 'org_default'): Promise<string> {
+    const res = await studioHttp.get<{ output: string }>(
+      `/studio/agents/${encodeURIComponent(agentId)}/environment/terminals/${encodeURIComponent(terminalId)}/output`,
+      { params: { organization_id: organizationId } }
+    );
+    return res.data.output;
+  },
+
+  async closeAgentTerminal(agentId: string, terminalId: string, organizationId = 'org_default'): Promise<void> {
+    await studioHttp.delete(
+      `/studio/agents/${encodeURIComponent(agentId)}/environment/terminals/${encodeURIComponent(terminalId)}`,
+      { params: { organization_id: organizationId } }
+    );
   },
 
   // Agent Environment & Sandbox Configuration

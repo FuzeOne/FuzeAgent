@@ -200,6 +200,7 @@ export function buildAgentAvatarSvg(
 
 export const DEFAULT_TOOLS_CATALOG: AgentToolConfig[] = [
   { id: 'bash_sandbox', name: 'Bash Sandbox Exec', category: 'runtime', description: 'Run shell commands inside rootless Kubernetes sandbox container', enabled: true, permission: 'auto' },
+  { id: 'agent_environment_terminal', name: 'Isolated Agent Environment Terminal', category: 'runtime', description: 'Open persistent terminals and run commands inside this agent\'s restricted Kubernetes environment', enabled: true, permission: 'ask-human' },
   { id: 'git_ops', name: 'Git & GitHub PR Ops', category: 'vcs', description: 'Branch, commit, diff, open pull requests, and inspect CI checks', enabled: true, permission: 'auto' },
   { id: 'pytest_runner', name: 'Pytest & Vitest Runner', category: 'runtime', description: 'Execute unit, integration, and contract test suites with coverage', enabled: true, permission: 'auto' },
   { id: 'playwright_browser', name: 'Playwright Headless Browser', category: 'browser', description: 'Drive Chromium to inspect live DOM, console errors, and screenshots', enabled: true, permission: 'auto' },
