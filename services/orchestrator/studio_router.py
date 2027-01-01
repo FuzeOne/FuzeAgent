@@ -15,13 +15,14 @@ Provides complete CRUD and orchestration APIs for:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Union
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -2267,7 +2268,7 @@ async def compat_create_agent_task(
 
 async def _plain_agent_chat_context(
     request: Request, agent_id: str, requested_organization_id: str
-) -> tuple[str, str]:
+) -> tuple[str, str, CurrentUser]:
     user = getattr(request.state, "current_user", None)
     if user is None or not getattr(user, "id", None):
         raise HTTPException(status_code=401, detail="Authentication is required.")
@@ -2315,7 +2316,7 @@ async def _plain_agent_chat_context(
 
     # Keep conversations private to the verified subject, including inside an
     # organization that has multiple members.
-    return organization_id, f"plain-agent:{user.id}:{agent_id}"
+    return organization_id, f"plain-agent:{user.id}:{agent_id}", user
 
 
 async def _plain_agent_chat_agent(
@@ -2330,6 +2331,7 @@ async def _plain_agent_chat_agent(
     storage scoped to the resolved tenant.
     """
     agent = await studio_store.get_agent(agent_id, organization_id=organization_id)
+    environment_is_tenant_scoped = agent is not None
     if (
         not agent
         and requested_organization_id == studio_store.DEFAULT_ORG_ID
@@ -2344,7 +2346,13 @@ async def _plain_agent_chat_agent(
             "humanName": "FuzeAgent",
             "roleTitle": "Assistant",
             "providerId": studio_store.WORKING_PROVIDER_ID,
+            "_chat_terminal_enabled": False,
         }
+    if agent:
+        # Shared default personas can be shown in a tenant's chat, but their
+        # default-tenant environment must never be exposed through that tenant.
+        agent = dict(agent)
+        agent["_chat_terminal_enabled"] = environment_is_tenant_scoped
     return agent
 
 
@@ -2355,7 +2363,7 @@ async def list_plain_agent_chat_messages(
     organization_id: str = Query(default=studio_store.DEFAULT_ORG_ID),
 ):
     requested_organization_id = organization_id
-    organization_id, thread_id = await _plain_agent_chat_context(
+    organization_id, thread_id, _user = await _plain_agent_chat_context(
         request, agent_id, organization_id
     )
     agent = await _plain_agent_chat_agent(
@@ -2374,6 +2382,9 @@ async def _plain_agent_model_completion(
     organization_id: str,
     agent: Dict[str, Any],
     history: List[Dict[str, str]],
+    *,
+    tool_executor: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    tool_call_records: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
     if os.getenv("TESTING") == "1":
         raise HTTPException(
@@ -2437,7 +2448,234 @@ async def _plain_agent_model_completion(
         raise HTTPException(
             status_code=503, detail="The assigned provider has no model configured."
         )
+    if tool_executor and _agent_environment_terminal_enabled(agent):
+        env_config = agent.get("envConfig") or {}
+        system_prompt = str(env_config.get("systemPrompt") or "").strip()
+        if not system_prompt:
+            system_prompt = (
+                f"You are {agent.get('humanName') or agent.get('id') or 'an agent'}, "
+                f"{agent.get('roleTitle') or 'an assistant'} in FuzeAgent Studio."
+            )
+        system_prompt += (
+            "\n\nYou have an isolated Ubuntu terminal in your own agent environment. "
+            "Use the agent_environment_terminal tool for shell and file operations "
+            "when the user asks you to do work that needs them. The backend binds "
+            "the tool to your own agent and organization; do not request or invent "
+            "other agent or organization IDs. Open a terminal named 'main' if none "
+            "exists, run the requested command, and read its output before reporting. "
+            "Do not claim a command ran unless the tool returned success."
+        )
+        return await _openrouter_agent_tool_completion(
+            openrouter_key,
+            history,
+            model=model,
+            system_prompt=system_prompt,
+            tool_executor=tool_executor,
+            tool_call_records=tool_call_records,
+        )
     return await _openrouter_free_chat_completion(openrouter_key, history, model=model)
+
+
+_AGENT_ENVIRONMENT_TERMINAL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "agent_environment_terminal",
+        "description": (
+            "Open, list, run commands in, read output from, or close a persistent "
+            "terminal in this agent's isolated environment."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "type": "string",
+                    "enum": ["open", "list", "run", "output", "close"],
+                },
+                "terminal_id": {
+                    "type": "string",
+                    "description": "Terminal name; use 'main' for the default terminal.",
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Shell command to run inside the isolated environment.",
+                },
+                "lines": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+            "required": ["operation"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def _agent_environment_terminal_enabled(agent: Dict[str, Any]) -> bool:
+    if agent.get("_chat_terminal_enabled") is False:
+        return False
+    configured_tools = agent.get("tools") or []
+    if not isinstance(configured_tools, list):
+        return False
+    for configured_tool in configured_tools:
+        if isinstance(configured_tool, str):
+            if configured_tool == "agent_environment_terminal":
+                return True
+            continue
+        if not isinstance(configured_tool, dict):
+            continue
+        tool_id = configured_tool.get("id") or configured_tool.get("name")
+        if (
+            tool_id == "agent_environment_terminal"
+            and configured_tool.get("enabled", True) is not False
+            and configured_tool.get("permission", "auto") == "auto"
+        ):
+            return True
+    return False
+
+
+async def _openrouter_agent_tool_completion(
+    api_key: str,
+    history: List[Dict[str, str]],
+    *,
+    model: str,
+    system_prompt: str,
+    tool_executor: Callable[[Dict[str, Any]], Any],
+    tool_call_records: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Run a bounded OpenRouter tool loop for an agent's own terminal only."""
+    messages: List[Dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        *history[-24:],
+    ]
+    records = tool_call_records if tool_call_records is not None else []
+    max_tool_rounds = 4
+    max_tool_calls = 8
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        for round_index in range(max_tool_rounds + 1):
+            try:
+                response = await client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "HTTP-Referer": "https://app.fuzefront.com",
+                        "X-Title": "FuzeAgent",
+                    },
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "tools": [_AGENT_ENVIRONMENT_TERMINAL_TOOL],
+                        "tool_choice": (
+                            "none" if round_index == max_tool_rounds else "auto"
+                        ),
+                        "parallel_tool_calls": False,
+                        "max_tokens": 1200,
+                        "temperature": 0.2,
+                    },
+                )
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "OpenRouter agent tool request failed (%s)", type(exc).__name__
+                )
+                raise HTTPException(
+                    status_code=502, detail="OpenRouter did not return a response."
+                ) from exc
+
+            if response.status_code == 429:
+                raise HTTPException(
+                    status_code=503,
+                    detail="OpenRouter free-model capacity is temporarily rate-limited. Try again shortly.",
+                )
+            if response.status_code in (401, 403):
+                raise HTTPException(
+                    status_code=503,
+                    detail="OpenRouter rejected the configured API key.",
+                )
+            if response.status_code != 200:
+                logger.warning(
+                    "OpenRouter tool chat returned HTTP %s", response.status_code
+                )
+                raise HTTPException(
+                    status_code=502, detail="OpenRouter did not return a response."
+                )
+
+            try:
+                assistant = response.json()["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=502, detail="OpenRouter returned an invalid response."
+                ) from exc
+            tool_calls = assistant.get("tool_calls") or []
+            if not isinstance(tool_calls, list) or not tool_calls:
+                answer = str(assistant.get("content") or "").strip()
+                if answer:
+                    return answer
+                raise HTTPException(
+                    status_code=502, detail="OpenRouter returned an empty response."
+                )
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": assistant.get("content"),
+                    "tool_calls": tool_calls,
+                }
+            )
+            for tool_call in tool_calls:
+                tool_id = str(tool_call.get("id") or "")
+                function = tool_call.get("function") or {}
+                tool_name = str(function.get("name") or "")
+                raw_arguments = function.get("arguments") or "{}"
+                try:
+                    arguments = json.loads(raw_arguments)
+                except (TypeError, ValueError):
+                    arguments = None
+                status = "success"
+                try:
+                    if tool_name != "agent_environment_terminal" or not isinstance(
+                        arguments, dict
+                    ):
+                        raise ValueError("Invalid terminal tool request")
+                    if len(records) >= max_tool_calls:
+                        raise ValueError(
+                            "Terminal action limit reached for this message"
+                        )
+                    result = await tool_executor(arguments)
+                except (HTTPException, AgentEnvironmentError, ValueError) as exc:
+                    status = "error"
+                    result = {
+                        "error": (
+                            exc.detail if isinstance(exc, HTTPException) else str(exc)
+                        )
+                    }
+
+                operation = (
+                    str(arguments.get("operation") or "tool call")
+                    if isinstance(arguments, dict)
+                    else "tool call"
+                )
+                command = (
+                    str(arguments.get("command") or "")
+                    if isinstance(arguments, dict)
+                    else ""
+                )
+                records.append(
+                    {
+                        "id": tool_id or studio_store.generate_id("tc"),
+                        "toolName": "agent_environment_terminal",
+                        "command": f"{operation}: {command}" if command else operation,
+                        "status": status,
+                        "output": json.dumps(result, ensure_ascii=False)[:4000],
+                    }
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_id,
+                        "content": json.dumps(result, ensure_ascii=False)[:8000],
+                    }
+                )
+
+    raise HTTPException(status_code=502, detail="OpenRouter tool loop did not finish.")
 
 
 async def _openrouter_free_chat_completion(
@@ -2510,7 +2748,7 @@ async def _openrouter_free_chat_completion(
 async def send_plain_agent_chat_message(
     request: Request, agent_id: str, req: PlainAgentChatSendRequest
 ):
-    organization_id, thread_id = await _plain_agent_chat_context(
+    organization_id, thread_id, user = await _plain_agent_chat_context(
         request, agent_id, req.organization_id
     )
     agent = await _plain_agent_chat_agent(
@@ -2535,7 +2773,27 @@ async def send_plain_agent_chat_message(
     history = history[-24:]
     while history and history[0]["role"] != "user":
         history.pop(0)
-    answer = await _plain_agent_model_completion(organization_id, agent, history)
+    tool_call_records: List[Dict[str, Any]] = []
+
+    async def execute_agent_terminal_tool(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        # Never accept organization or agent identity supplied by the model.
+        scoped_arguments = dict(arguments)
+        if scoped_arguments.get("operation") != "list":
+            scoped_arguments.setdefault("terminal_id", "main")
+        scoped_arguments = {
+            **scoped_arguments,
+            "organization_id": organization_id,
+            "agent_id": str(agent["id"]),
+        }
+        return await call_agent_environment_mcp_tool(scoped_arguments, user)
+
+    answer = await _plain_agent_model_completion(
+        organization_id,
+        agent,
+        history,
+        tool_executor=execute_agent_terminal_tool,
+        tool_call_records=tool_call_records,
+    )
     user_message = await studio_store.append_chat_message(
         thread_id=thread_id,
         organization_id=organization_id,
@@ -2555,6 +2813,7 @@ async def send_plain_agent_chat_message(
             "senderRole": str(agent.get("roleTitle") or "Assistant"),
             "content": answer,
             "timestamp": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+            "toolCalls": tool_call_records,
         },
     )
     return {"user_message": user_message, "reply_message": reply_message}

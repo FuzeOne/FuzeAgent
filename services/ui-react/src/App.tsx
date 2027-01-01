@@ -613,11 +613,11 @@ function FuzeAgentDashboard() {
   const chatPanelAgent = useMemo(() => {
     if (!chatPanelAgentId) return null;
     if (chatPanelAgentId === 'orchestrator') {
-      return { id: 'orchestrator', humanName: 'FuzeAgent', roleTitle: 'Assistant' };
+      return { id: 'orchestrator', humanName: 'FuzeAgent', roleTitle: 'Assistant', tools: [] };
     }
     const selected = studioAgents.find((candidate) => candidate.id === chatPanelAgentId);
     return selected
-      ? { id: selected.id, humanName: selected.humanName, roleTitle: selected.roleTitle }
+      ? { id: selected.id, humanName: selected.humanName, roleTitle: selected.roleTitle, tools: selected.tools }
       : null;
   }, [chatPanelAgentId, studioAgents]);
 
